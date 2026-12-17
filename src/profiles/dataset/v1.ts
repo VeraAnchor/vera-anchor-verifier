@@ -4,7 +4,9 @@ const HEX = /^[0-9a-f]{128}$/;
 const DATASET_KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const PROGRAM = /^[a-z][a-z0-9_:-]{1,63}$/;
 const MAX_FILES = 5_000;
-const MAX_JSON_DEPTH = 16;
+const MAX_PATH_CHARS = 1_024;
+// Same limits as the gateway's sanitizeJsonValue: depth > 8 and arrays > 256 reject.
+const MAX_JSON_DEPTH = 8;
 const MAX_METADATA_NODES = 20_000;
 
 export type DatasetV1Mismatch = Readonly<{
@@ -130,10 +132,9 @@ function count(value: unknown, field: string): number {
   return value;
 }
 
+/** Evidence flags must be JSON booleans; "true"/"false" strings reject. */
 function flag(value: unknown, field: string): boolean {
   if (typeof value === "boolean") return value;
-  if (typeof value === "string" && value.trim().toLowerCase() === "true") return true;
-  if (typeof value === "string" && value.trim().toLowerCase() === "false") return false;
   return invalid(field);
 }
 
@@ -189,13 +190,41 @@ function rules(input: unknown): DatasetBundle["rules"] {
   };
 }
 
+/**
+ * Same result as the SDK Dataset normalizeRelPath (posix_rel_no_dotdot), or undefined where it
+ * throws. Segments are never "." or "..", so posix normalisation leaves the joined path unchanged.
+ */
+function normalizeRelPath(raw: string): string | undefined {
+  if (!raw) return undefined;
+  const parts = raw.replace(/\\/g, "/").replace(/^\/+/, "").split("/").filter((segment) => segment.length > 0);
+  if (!parts.length) return undefined;
+  for (const segment of parts) {
+    // C0 control characters (U+0000-U+001F) and DEL (U+007F) are never valid.
+    if (segment === "." || segment === ".." || /[\u0000-\u001f\u007f]/.test(segment)) return undefined;
+  }
+  const normalized = parts.join("/");
+  if (normalized.includes("..") || normalized.length > MAX_PATH_CHARS) return undefined;
+  // Windows drive prefix ("C:", "c:x").
+  if (/^[A-Za-z]:/.test(normalized)) return undefined;
+  return normalized;
+}
+
+/** path_rel is used exactly as given: the scanner keeps leading/trailing spaces. */
+function verbatimPathRel(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || value.length > 4096) return invalid("path_rel");
+  return value || undefined;
+}
+
 function parseFile(input: unknown, redact: boolean): DatasetFile {
   const value = record(input, "file");
   exactKeys(value, ["path_rel", "path_hash", "bytes", "sha3_512", "leaf_hash"], "file");
-  const path_rel = optionalString(value.path_rel, "path_rel", 4096);
+  const path_rel = verbatimPathRel(value.path_rel);
   const path_hash = value.path_hash === undefined ? undefined : digest(value.path_hash, "path_hash");
   if (Boolean(path_rel) === Boolean(path_hash)) invalid("file.path_variant");
   if (redact !== Boolean(path_hash)) invalid("file.redact_paths");
+  // The bundle declares posix_rel_no_dotdot: path_rel must already be in normalised form.
+  if (path_rel && normalizeRelPath(value.path_rel as string) !== value.path_rel) invalid("file.path_rel");
   return {
     ...(path_rel ? { path_rel } : {}),
     ...(path_hash ? { path_hash } : {}),
@@ -203,6 +232,11 @@ function parseFile(input: unknown, redact: boolean): DatasetFile {
     sha3_512: digest(value.sha3_512, "file.sha3_512"),
     leaf_hash: digest(value.leaf_hash, "file.leaf_hash"),
   };
+}
+
+/** Parsed, normalised Dataset v1 bundle (lower-case digests, boolean flags). Not part of the package index. */
+export function parseDatasetV1Bundle(input: unknown): DatasetBundle {
+  return parseBundle(input);
 }
 
 function parseBundle(input: unknown): DatasetBundle {
@@ -283,7 +317,10 @@ function parsedReceipt(input: unknown): Readonly<{
   if (mode === "hash_only" && network) invalid("hash_only.hedera_network");
   const parsedIdentity = identity(value.dataset_identity);
   const receiptRules = jsonValue(value.rules, 0, { nodes: 0 });
-  record(receiptRules, "receipt.rules");
+  const receiptRulesRecord = record(receiptRules, "receipt.rules");
+  for (const key of ["follow_symlinks", "redact_paths"]) {
+    if (receiptRulesRecord[key] !== undefined) flag(receiptRulesRecord[key], `receipt.rules.${key}`);
+  }
   const rawEvidence = record(value.evidence, "receipt.evidence");
   exactKeys(rawEvidence, ["dataset_fingerprint", "bundle_digest", "merkle_root", "idempotency_key", "file_count", "total_bytes"], "receipt.evidence");
   const evidence = {
@@ -311,6 +348,17 @@ function parsedReceipt(input: unknown): Readonly<{
     output.pointers = pointer === undefined ? {} : { evidence_pointer: pointer };
   }
   if (value.core !== undefined && value.core !== null) output.core = jsonValue(value.core, 0, { nodes: 0 });
+  // Same gateway cross-check as the SDK receipt parser: core records must not name another network.
+  if (network && output.core && typeof output.core === "object" && !Array.isArray(output.core)) {
+    const core = output.core as JsonRecord;
+    for (const section of ["dataset", "version", "published"]) {
+      const entry = core[section];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const candidate = (entry as JsonRecord).hedera_network;
+      if (candidate === undefined || candidate === null || String(candidate).trim() === "") continue;
+      if (optionalNetwork(candidate) !== network) invalid("receipt.core.hedera_network");
+    }
+  }
   return { body: output, dataset_identity: parsedIdentity, evidence, ...(network ? { hedera_network: network } : {}) };
 }
 

@@ -10,6 +10,7 @@ import {
   sourceV1Root,
 } from "../sourceV1Helpers.js";
 import {
+  parseDatasetV1Bundle,
   verifyDatasetV1Bundle,
   verifyDatasetV1Receipt,
   type DatasetV1BundleComputed,
@@ -53,7 +54,9 @@ type ReceiptView = Readonly<{ rules: Record<string, unknown> }>;
 /** Independently bind all supplied file bytes to Dataset v1 leaves, root, bundle and optional receipt. */
 export async function verifyDatasetV1Sources(input: DatasetV1SourceInput): Promise<DatasetV1SourceResult> {
   const checkedBundle = verifyDatasetV1Bundle(input.bundle);
-  const bundle = input.bundle as BundleView;
+  // Compare against the parsed bundle (normalised digests and flags), not the raw input.
+  const bundle: BundleView = parseDatasetV1Bundle(input.bundle);
+  const rawRules = (input.bundle as BundleView).rules;
   const mismatches: SourceV1Mismatch[] = checkedBundle.mismatches.map((entry) =>
     sourceV1Mismatch(`bundle.${entry.field}`, entry.expected, entry.actual));
   if (!Array.isArray(input.files)) throw new TypeError("Dataset source files must be an array");
@@ -62,7 +65,7 @@ export async function verifyDatasetV1Sources(input: DatasetV1SourceInput): Promi
 
   const sourcePaths = new Set<string>();
   const sources = input.files.map((entry) => {
-    const path = sourceV1Path(entry.path_rel, 4096);
+    const path = sourceV1Path(entry.path_rel, 4096, { verbatim: true });
     if (path.includes("..")) throw new TypeError("Dataset source path is not producer-canonical");
     if (sourcePaths.has(path)) throw new TypeError("Duplicate Dataset source path");
     sourcePaths.add(path);
@@ -104,7 +107,7 @@ export async function verifyDatasetV1Sources(input: DatasetV1SourceInput): Promi
       sourceV1Compare(mismatches, `binding.${field}`, checkedBundle.computed[field], receipt[field]);
     }
     const receiptRules = (input.receipt as ReceiptView).rules;
-    const bundleRulesDigest = Buffer.from(canonicalizeHfV1Json(bundle.rules)).toString("hex");
+    const bundleRulesDigest = Buffer.from(canonicalizeHfV1Json(rawRules)).toString("hex");
     const receiptRulesDigest = Buffer.from(canonicalizeHfV1Json(receiptRules)).toString("hex");
     if (bundleRulesDigest !== receiptRulesDigest) {
       mismatches.push(sourceV1Mismatch("binding.rules", "matches bundle rules", "mismatch"));

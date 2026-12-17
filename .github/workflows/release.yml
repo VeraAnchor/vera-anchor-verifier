@@ -1,0 +1,60 @@
+name: Release
+
+# Publishes @veraanchor/verifier to npm with provenance when a version tag (vX.Y.Z) is pushed.
+# Auth: npm trusted publishing (OIDC). Configure it on npmjs.com for this repository,
+# workflow file release.yml and environment "npm". No long-lived npm token is used.
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: Node >= 22.14.0 and npm >= 11.5.1 (trusted publishing)
+        run: |
+          atleast() { node -e 'const p=(v)=>v.replace(/^v/,"").split(".").map(Number);const [a,b]=[p(process.argv[1]),p(process.argv[2])];for(let i=0;i<3;i++){if(a[i]!==b[i])process.exit(a[i]>b[i]?0:1)}' "$1" "$2"; }
+          atleast "$(node -v)" 22.14.0 || { echo "Node $(node -v) is older than 22.14.0"; exit 1; }
+          atleast "$(npm -v)" 11.5.1 || npm install -g npm@^11.5.1
+          atleast "$(npm -v)" 11.5.1 || { echo "npm $(npm -v) is older than 11.5.1"; exit 1; }
+          echo "node $(node -v), npm $(npm -v)"
+      - name: Tag matches package.json version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "v${version}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != v${version}"; exit 1; }
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Type checking
+        run: npm run typecheck
+      - name: Verification tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Package contents
+        run: npm pack --dry-run
+      - name: Publish with provenance
+        run: npm publish --provenance --access public

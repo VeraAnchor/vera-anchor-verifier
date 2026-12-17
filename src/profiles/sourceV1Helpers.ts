@@ -31,11 +31,12 @@ function hasControlChars(value: string): boolean {
   return false;
 }
 
-export function sourceV1Path(value: unknown, maxLength: number): string {
+// verbatim: accept leading/trailing whitespace in the path (Dataset v1 keeps path_rel exactly as scanned).
+export function sourceV1Path(value: unknown, maxLength: number, opts?: Readonly<{ verbatim?: boolean }>): string {
   if (typeof value !== "string" || !value || value.length > maxLength || hasControlChars(value)) {
     throw new TypeError("Source path must be a bounded relative path");
   }
-  if (value.trim() !== value || value.includes("\\") || value.startsWith("/") || /^[a-zA-Z]:/.test(value)) {
+  if ((!opts?.verbatim && value.trim() !== value) || value.includes("\\") || value.startsWith("/") || /^[a-zA-Z]:/.test(value)) {
     throw new TypeError("Source path is not canonical POSIX relative form");
   }
   if (value.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
