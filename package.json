@@ -51,7 +51,7 @@
     "prepack": "npm run build"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.15",
+    "@biomejs/biome": "2.6.11",
     "@mongodb-js/zstd": "7.0.0",
     "@types/node": "26.6.6",
     "typescript": "7.0.2",
