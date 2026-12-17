@@ -39,7 +39,7 @@ jobs:
         run: |
           atleast() { node -e 'const p=(v)=>v.replace(/^v/,"").split(".").map(Number);const [a,b]=[p(process.argv[1]),p(process.argv[2])];for(let i=0;i<3;i++){if(a[i]!==b[i])process.exit(a[i]>b[i]?0:1)}' "$1" "$2"; }
           atleast "$(node -v)" 22.14.0 || { echo "Node $(node -v) is older than 22.14.0"; exit 1; }
-          atleast "$(npm -v)" 11.5.1 || npm install -g npm@^11.5.1
+          atleast "$(npm -v)" 11.15.0 || npm install -g npm@^11.15.0
           atleast "$(npm -v)" 11.5.1 || { echo "npm $(npm -v) is older than 11.5.1"; exit 1; }
           echo "node $(node -v), npm $(npm -v)"
       - name: Tag matches package.json version
@@ -57,4 +57,4 @@ jobs:
       - name: Package contents
         run: npm pack --dry-run
       - name: Publish with provenance
-        run: npm publish --provenance --access public
+        run: npm stage publish --access public
