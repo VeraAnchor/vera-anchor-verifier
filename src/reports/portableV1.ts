@@ -1,5 +1,6 @@
 import type { VerificationReport, VerificationOutcome } from "../contracts/verification.js";
 import { sha3_512Hex } from "../crypto/sha3.js";
+import { domainTextBytes, utf8Length } from "../internal/bytesV1.js";
 import { canonicalizeVerificationCoreV1, computeVerificationCoreDigestV1 } from "./coreV1.js";
 import type { ExecutionV1Report } from "../profiles/execution/verificationV1.js";
 import type { IndependentStandardsV1Report } from "../profiles/execution/independentStandardsV1.js";
@@ -377,10 +378,8 @@ export function createPortableVerificationReportV1(input: PortableVerificationRe
     kind: input.kind, core_sha3_512: normalized.core_sha3_512,
     core: normalized.core, context: selected.context }) as JsonObject;
   const canonical = JSON.stringify(base);
-  if (Buffer.byteLength(canonical, "utf8") > MAX_BYTES) throw new RangeError("Portable report exceeds size limit");
-  const report_sha3_512 = sha3_512Hex(Buffer.concat([
-    Buffer.from(DOMAIN, "utf8"), Buffer.from([0]), Buffer.from(canonical, "utf8"),
-  ]));
+  if (utf8Length(canonical) > MAX_BYTES) throw new RangeError("Portable report exceeds size limit");
+  const report_sha3_512 = sha3_512Hex(domainTextBytes(DOMAIN, canonical));
   return Object.freeze({ schema_version: PORTABLE_VERIFICATION_REPORT_SCHEMA_VERSION,
     kind: input.kind, core_sha3_512: normalized.core_sha3_512, report_sha3_512,
     core: Object.freeze(normalized.core), context: Object.freeze(selected.context) });

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createSha3_512 } from "#sha3-hasher";
 import type { VerificationOutcome } from "../contracts/verification.js";
 
 const DIGEST_RE = /^[0-9a-f]{128}$/i;
@@ -22,7 +22,7 @@ export function sha3_512Hex(bytes: Uint8Array): string {
   if (!(bytes instanceof Uint8Array)) {
     throw new TypeError("SHA3-512 input must be Uint8Array");
   }
-  return createHash("sha3-512").update(bytes).digest("hex");
+  return createSha3_512().update(bytes).digest("hex");
 }
 
 export function verifySha3_512Bytes(input: Readonly<{

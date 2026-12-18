@@ -1,4 +1,5 @@
-import { posix } from "node:path";
+import { concatBytes, utf8Bytes, utf8Length, utf8Text, hexToBytes } from "../internal/bytesV1.js";
+import { posixExtname, posixNormalize } from "../internal/posixPathV1.js";
 import { sha3_512Stream, type ByteChunkSource } from "../crypto/streamSha3.js";
 import { canonicalizeHfV1Json, hashHfV1, MAX_HF_V1_PAYLOAD_BYTES } from "../hf/hashContractV1.js";
 
@@ -42,20 +43,20 @@ export function sourceV1Path(value: unknown, maxLength: number, opts?: Readonly<
   if (value.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
     throw new TypeError("Source path contains invalid segments");
   }
-  if (posix.normalize(value) !== value) throw new TypeError("Source path is not normalized");
+  if (posixNormalize(value) !== value) throw new TypeError("Source path is not normalized");
   return value;
 }
 
 export function sourceV1MediaType(pathRel: string): string | undefined {
-  const suffix = posix.extname(pathRel).trim().toLowerCase();
+  const suffix = posixExtname(pathRel).trim().toLowerCase();
   return MEDIA_BY_SUFFIX[suffix];
 }
 export function sourceV1TextFile(pathRel: string): boolean {
-  return TEXT_SUFFIXES.has(posix.extname(pathRel).trim().toLowerCase());
+  return TEXT_SUFFIXES.has(posixExtname(pathRel).trim().toLowerCase());
 }
 export function sourceV1PathDigest(pathRel: string, profile: "dataset" | "ingest"): string {
   if (profile === "dataset") {
-    return hashHfV1({ domain: "va:dataset:path:v1", material: "raw", bytes: Buffer.from(pathRel, "utf8") });
+    return hashHfV1({ domain: "va:dataset:path:v1", material: "raw", bytes: utf8Bytes(pathRel) });
   }
   return hashHfV1({ domain: "va:ingest:path:v1", material: "json", value: { path_rel: pathRel } });
 }
@@ -85,7 +86,7 @@ export function sourceV1Root(profile: "dataset" | "ingest", leaves: readonly str
       const left = level[index];
       if (!left) throw new TypeError("Invalid Merkle level");
       const right = level[index + 1] ?? left;
-      next.push(hashHfV1({ domain: `va:${profile}:node:v1`, material: "raw", bytes: Buffer.from(left + right, "hex") }));
+      next.push(hashHfV1({ domain: `va:${profile}:node:v1`, material: "raw", bytes: hexToBytes(left + right) }));
     }
     level = next;
   }
@@ -120,15 +121,15 @@ export async function sourceV1HashFile(
     return { bytes: result.bytes_hashed, sha3_512: result.digest };
   }
   const ceiling = Math.min(maxBytes, MAX_HF_V1_PAYLOAD_BYTES);
-  const chunks: Buffer[] = [];
+  const chunks: Uint8Array[] = [];
   let bytes = 0;
   for await (const chunk of source) {
     if (!(chunk instanceof Uint8Array)) throw new TypeError("Source chunks must be Uint8Array");
     if (chunk.byteLength > ceiling - bytes) throw new RangeError("Normalized text exceeds source byte limit");
     bytes += chunk.byteLength;
-    chunks.push(Buffer.from(chunk));
+    chunks.push(new Uint8Array(chunk));
   }
-  const normalized = Buffer.concat(chunks, bytes).toString("utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const normalized = utf8Text(concatBytes(chunks)).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   return { bytes, sha3_512: hashHfV1({ domain: "va:ingest:file-text:v1", material: "utf8", text: normalized }) };
 }
 
@@ -142,7 +143,7 @@ export function sourceV1JsonMaterial(value: unknown): Readonly<{ bytes: number; 
 export function sourceV1TextMaterial(text: string): Readonly<{ bytes: number; sha3_512: string }> {
   if (typeof text !== "string") throw new TypeError("Ingest text material must be a string");
   return {
-    bytes: Buffer.byteLength(text, "utf8"),
+    bytes: utf8Length(text),
     sha3_512: hashHfV1({ domain: "va:ingest:text:v1", material: "utf8", text }),
   };
 }

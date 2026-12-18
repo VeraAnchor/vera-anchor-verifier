@@ -1,6 +1,6 @@
 {
   "name": "@veraanchor/verifier",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Independent, read-only verification of Vera Anchor evidence and supported HCS records",
   "license": "MIT",
   "type": "module",
@@ -15,11 +15,23 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./dataset": {
+      "types": "./dist/dataset.d.ts",
+      "import": "./dist/dataset.js"
+    }
+  },
+  "imports": {
+    "#sha3-hasher": {
+      "types": "./hasher/node.d.ts",
+      "browser": "./hasher/browser.js",
+      "default": "./hasher/node.js"
     }
   },
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
+    "hasher",
     "docs",
     "examples",
     "CHANGELOG.md",
@@ -54,6 +66,7 @@
     "@biomejs/biome": "2.6.11",
     "@mongodb-js/zstd": "7.0.0",
     "@types/node": "26.6.6",
+    "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },
@@ -64,5 +77,8 @@
     "hedera",
     "hcs",
     "provenance"
-  ]
+  ],
+  "dependencies": {
+    "@noble/hashes": "2.5.0"
+  }
 }

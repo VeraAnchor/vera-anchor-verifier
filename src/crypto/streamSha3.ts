@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createSha3_512 } from "#sha3-hasher";
 import { normalizeSha3_512Digest, type DigestVerificationResult } from "./sha3.js";
 
 /** Byte chunks from a caller-owned source (including Node readable streams). */
@@ -32,7 +32,7 @@ export async function sha3_512Stream(
     options.max_bytes === undefined
       ? Number.MAX_SAFE_INTEGER
       : safeByteCount(options.max_bytes, "max_bytes");
-  const hash = createHash("sha3-512");
+  const hash = createSha3_512();
   let bytesHashed = 0;
 
   for await (const chunk of source) {

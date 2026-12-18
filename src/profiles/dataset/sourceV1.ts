@@ -17,6 +17,7 @@ import {
   type DatasetV1ReceiptComputed,
 } from "./v1.js";
 import { canonicalizeHfV1Json } from "../../hf/hashContractV1.js";
+import { bytesToHex } from "../../internal/bytesV1.js";
 
 export type DatasetV1SourceInput = Readonly<{
   bundle: unknown;
@@ -107,8 +108,8 @@ export async function verifyDatasetV1Sources(input: DatasetV1SourceInput): Promi
       sourceV1Compare(mismatches, `binding.${field}`, checkedBundle.computed[field], receipt[field]);
     }
     const receiptRules = (input.receipt as ReceiptView).rules;
-    const bundleRulesDigest = Buffer.from(canonicalizeHfV1Json(rawRules)).toString("hex");
-    const receiptRulesDigest = Buffer.from(canonicalizeHfV1Json(receiptRules)).toString("hex");
+    const bundleRulesDigest = bytesToHex(canonicalizeHfV1Json(rawRules));
+    const receiptRulesDigest = bytesToHex(canonicalizeHfV1Json(receiptRules));
     if (bundleRulesDigest !== receiptRulesDigest) {
       mismatches.push(sourceV1Mismatch("binding.rules", "matches bundle rules", "mismatch"));
     }

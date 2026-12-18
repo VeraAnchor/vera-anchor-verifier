@@ -1,4 +1,5 @@
 import type { HederaNetwork, VerificationObservation, VerificationSubject } from "../contracts/verification.js";
+import { base64ToBytes, bytesToBase64, compareBytes } from "../internal/bytesV1.js";
 import type { ExplorerPublicationV1 } from "./explorerPublicV1.js";
 import { observeMirrorMessageV1 } from "../triangulation/messageObservationV1.js";
 
@@ -113,8 +114,8 @@ function topicRow(value: unknown, topic: string, sequence?: number): TopicRow {
   if (!CONSENSUS.test(timestamp)) throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
   const encoded = requiredString(row.message, MAX_RESPONSE_BYTES * 2);
   if (!B64.test(encoded)) throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
-  const bytes = Buffer.from(encoded, "base64");
-  if (bytes.toString("base64") !== encoded || bytes.byteLength > MAX_LOGICAL_BYTES) {
+  const bytes = base64ToBytes(encoded);
+  if (bytesToBase64(bytes) !== encoded || bytes.byteLength > MAX_LOGICAL_BYTES) {
     throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
   }
   if (row.chunk_info == null) {
@@ -208,7 +209,7 @@ async function reassembled(config: HederaMirrorV1Config, network: HederaNetwork,
     for (const chunk of window) {
       const existing = unique.get(chunk.sequence_number);
       if (existing && (existing.chunk_number !== chunk.chunk_number ||
-        Buffer.compare(Buffer.from(existing.bytes), Buffer.from(chunk.bytes)) !== 0)) {
+        compareBytes(existing.bytes, chunk.bytes) !== 0)) {
         throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
       }
       unique.set(chunk.sequence_number, chunk);
