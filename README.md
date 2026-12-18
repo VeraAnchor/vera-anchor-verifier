@@ -124,6 +124,8 @@ npm exec -- vera-anchor policy assess \
 
 The CLI also supports Ingest verification and explicit public execution verification.
 
+The JavaScript and Python verifiers both install a `vera-anchor` command with the same commands and the same result schema; if both are on `PATH`, whichever comes first runs. To pick one explicitly, use `npx @veraanchor/verifier` for JavaScript or `python -m vera_anchor_verifier.cli` for Python.
+
 See the [CLI reference](docs/cli.md) for command options, JSON inputs, policy examples, and exit codes.
 
 ## Verification model
