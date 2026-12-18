@@ -2,6 +2,20 @@
 
 All notable changes to `@veraanchor/verifier` are documented here.
 
+## [0.3.2] - 2026-12-17
+
+### Fixed
+
+- `createPortableVerificationReportV1` and `validatePortableVerificationReportV1`
+  no longer reject an `authorized_dataset_triangulation` result whose Dataset
+  source verification failed while every cross-source relationship was
+  consistent. `triangulateAuthorizedDatasetV1` reports any failed finding,
+  including a failed source check, as consistency `conflict`. The report builder
+  and validator accepted `conflict` only from a relationship or resolution
+  conflict and threw `Inconsistent authorized Dataset aggregate`. They now also
+  expect `conflict` when any report finding failed. Report schema, digest inputs
+  and digests for results that already built are unchanged.
+
 ## [0.3.1] - 2026-12-17
 
 ### Added

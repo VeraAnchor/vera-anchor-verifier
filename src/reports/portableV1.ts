@@ -266,10 +266,14 @@ function context(input: PortableVerificationReportV1Input): { report: Verificati
     const relationshipConflict = result.relationships.some((entry) => entry.status === "conflict");
     const resolutionConflict = resolution.hedera_mirror === "conflict" ||
       resolution.dataset_registry_event === "invalid" || resolution.dataset_registry_event === "conflict";
+    // Matches compareEvidenceTriangulationV1: any failed finding, including a
+    // failed source check, makes the aggregate a conflict.
+    const findingFailure = result.report.findings.some((entry) => entry.outcome === "fail");
     const complete = resolution.authorized_core === "resolved" &&
       resolution.hedera_mirror === "resolved" && resolution.dataset_registry_event === "resolved" &&
       result.relationships.every((entry) => entry.status === "consistent");
-    const expectedState = relationshipConflict || resolutionConflict ? "conflict" : complete ? "consistent" : "incomplete";
+    const expectedState = relationshipConflict || resolutionConflict || findingFailure ? "conflict" :
+      complete ? "consistent" : "incomplete";
     if (state !== expectedState) throw new TypeError("Inconsistent authorized Dataset aggregate");
     return { report: result.report, context: {
       consistency: state,

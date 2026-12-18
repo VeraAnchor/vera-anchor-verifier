@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { VerificationObservation, VerificationReport } from "../../src/contracts/verification.js";
 import type { AuthorizedHcsObservationsV1Result } from "../../src/resolvers/authorizedObservationV1.js";
 import { parseDatasetRegistryVersionCreatedV1 } from "../../src/profiles/dataset/registryEventV1.js";
+import { createPortableVerificationReportV1 } from "../../src/reports/portableV1.js";
+import { validatePortableVerificationReportV1 } from "../../src/reports/validationV1.js";
 import { triangulateAuthorizedDatasetV1 } from "../../src/triangulation/authorizedDatasetV1.js";
 import { verifyDatasetV1WithIntent } from "../../src/verification/sourceIntentV1.js";
 import { resolveAuthorizedHcsObservationsV1 } from "../../src/resolvers/authorizedObservationV1.js";
@@ -18,6 +20,8 @@ const DATASET_KEY = "research.dataset.v1";
 const FINGERPRINT = "a".repeat(128);
 const MESSAGE_DIGEST = "b".repeat(128);
 const VERSION_ID = "11111111-1111-4111-8111-111111111111";
+const SOURCE_FAIL_REPORT_SHA3_512 =
+  "c336664546df4fc2ca3b3a06d363fe9c7a25a364b880252dd930e3a0b83af924ca694344b1297997e1f135d990678985376671b2edabd3d9c0ee8d880773ac2f";
 const SUBJECT = Object.freeze({ kind: "dataset" as const, id: DATASET_KEY, hedera_network: NETWORK });
 const CORE = Object.freeze({ base_url: "https://core.example.test", auth_provider: { authorize: vi.fn() } });
 
@@ -45,7 +49,7 @@ function registryPayload(fingerprint = FINGERPRINT, event = "dataset_version.cre
   };
 }
 
-function sourceReport(): VerificationReport {
+function sourceReport(sourceBinding: "pass" | "fail" = "pass"): VerificationReport {
   return Object.freeze({
     intent: Object.freeze({ subject: SUBJECT, expected: Object.freeze([]) }),
     observations: Object.freeze([
@@ -65,7 +69,8 @@ function sourceReport(): VerificationReport {
       }),
     ]),
     findings: Object.freeze([
-      Object.freeze({ check_id: "dataset.source_binding", outcome: "pass" as const, reason_code: null, observation_ids: Object.freeze(["dataset.source", "dataset.bundle"]) }),
+      Object.freeze({ check_id: "dataset.source_binding", outcome: sourceBinding,
+        reason_code: sourceBinding === "pass" ? null : "DATASET_SOURCE_MISMATCH", observation_ids: Object.freeze(["dataset.source", "dataset.bundle"]) }),
       Object.freeze({ check_id: "dataset.bundle_consistency", outcome: "pass" as const, reason_code: null, observation_ids: Object.freeze(["dataset.bundle"]) }),
       Object.freeze({ check_id: "intent.subject", outcome: "pass" as const, reason_code: null, observation_ids: Object.freeze(["dataset.source", "dataset.bundle"]) }),
     ]),
@@ -195,5 +200,47 @@ describe("authorized Dataset v1 profile", () => {
       outcome: "fail",
       reason_code: "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID",
     });
+  });
+
+  it("builds a portable report when source verification fails but observations agree", async () => {
+    const run = async () => {
+      vi.mocked(verifyDatasetV1WithIntent).mockResolvedValue(sourceReport("fail"));
+      vi.mocked(resolveAuthorizedHcsObservationsV1).mockResolvedValue(resolution(registryPayload()));
+      return triangulateAuthorizedDatasetV1({ core: CORE }, input);
+    };
+    const out = await run();
+    expect(out.consistency).toBe("conflict");
+    expect(out.relationships.map((entry) => entry.status)).toEqual(["consistent", "consistent"]);
+    expect(out.resolution).toEqual({ authorized_core: "resolved", hedera_mirror: "resolved", dataset_registry_event: "resolved" });
+    expect(out.report.findings.find((entry) => entry.check_id === "dataset.source_binding")).toMatchObject({
+      outcome: "fail", reason_code: "DATASET_SOURCE_MISMATCH",
+    });
+    expect(out.report.findings.filter((entry) => entry.outcome === "fail").map((entry) => entry.check_id))
+      .toEqual(["dataset.source_binding"]);
+
+    const portable = createPortableVerificationReportV1({ kind: "authorized_dataset_triangulation", result: out });
+    expect(portable.context).toMatchObject({ consistency: "conflict" });
+    expect(portable.core.findings.find((entry) => entry.check_id === "dataset.source_binding")?.outcome).toBe("fail");
+    expect(validatePortableVerificationReportV1(portable).status).toBe("valid");
+    const again = createPortableVerificationReportV1({ kind: "authorized_dataset_triangulation", result: await run() });
+    expect(again.report_sha3_512).toBe(portable.report_sha3_512);
+    expect(again.core_sha3_512).toBe(portable.core_sha3_512);
+    expect(portable.report_sha3_512).toBe(SOURCE_FAIL_REPORT_SHA3_512);
+
+    expect(() => createPortableVerificationReportV1({ kind: "authorized_dataset_triangulation",
+      result: { ...out, consistency: "incomplete" } })).toThrow("Inconsistent authorized Dataset aggregate");
+  });
+
+  it("still builds a conflict report for a relationship conflict", async () => {
+    vi.mocked(verifyDatasetV1WithIntent).mockResolvedValue(sourceReport());
+    vi.mocked(resolveAuthorizedHcsObservationsV1).mockResolvedValue(resolution(registryPayload("f".repeat(128))));
+
+    const out = await triangulateAuthorizedDatasetV1({ core: CORE }, input);
+    expect(out.relationships.find((entry) => entry.id === "provided_authorized")?.status).toBe("conflict");
+    const portable = createPortableVerificationReportV1({ kind: "authorized_dataset_triangulation", result: out });
+    expect(portable.context).toMatchObject({ consistency: "conflict" });
+    expect(validatePortableVerificationReportV1(portable).status).toBe("valid");
+    expect(() => createPortableVerificationReportV1({ kind: "authorized_dataset_triangulation",
+      result: { ...out, consistency: "incomplete" } })).toThrow("Inconsistent authorized Dataset aggregate");
   });
 });
