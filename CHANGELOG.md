@@ -2,6 +2,33 @@
 
 All notable changes to `@veraanchor/verifier` are documented here.
 
+## [0.3.1] - 2026-12-17
+
+### Added
+
+- `@veraanchor/verifier/dataset`: a browser-safe Dataset export. It contains
+  `verifyDatasetV1WithIntent`, `verifyDatasetV1Sources`, `verifyDatasetV1Bundle`,
+  `verifyDatasetV1Receipt`, `triangulateAuthorizedDatasetV1`, the Core
+  authorized-resolver config and types, `AuthProviderV1` with
+  `createStaticBearerAuthProviderV1`, the Hedera Mirror resolver, and portable
+  report creation, digest and validation. It imports no `node:*` module and
+  excludes policy evaluation, execution, HCS standards and zlib.
+- Browser SHA3-512 uses `@noble/hashes`. It is selected through the package
+  `imports` map (`#sha3-hasher`, `browser` condition); Node keeps `node:crypto`.
+- Tests that bundle `./dataset` for the browser, assert it has no `node:*` import,
+  and run the Dataset golden vectors through that bundle in a `node:vm` context
+  without `Buffer`, `process` or `require`, comparing every finding, digest and
+  accept/reject result with the Node `"."` export. One portable-report digest is
+  pinned.
+
+### Changed
+
+- Dataset-reachable code no longer uses `Buffer`, `node:path` or `node:crypto`
+  directly (internal byte and path helpers; SHA3-512 through `#sha3-hasher`).
+  Node behavior and the `"."` export are unchanged: all outputs are byte-identical.
+- New runtime dependency: `@noble/hashes`. It is imported only when a bundler
+  resolves the `browser` condition.
+
 ## [0.3.0] - 2026-12-17
 
 ### Breaking changes

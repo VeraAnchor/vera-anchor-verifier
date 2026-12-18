@@ -201,6 +201,25 @@ Validating a saved report checks its structure and internal digests. It does not
 
 Accordingly, a saved report cannot promote itself into a fresh SDK-computed `allow` decision. Decisions requiring verification of the underlying evidence should be produced by rerunning the appropriate workflow with independently supplied intent and policy.
 
+## Browser: Dataset verification
+
+`@veraanchor/verifier/dataset` is a browser-safe entry for Dataset v1. It
+contains no `node:*` import and excludes policy evaluation, execution, HCS
+standards and zlib. Bundlers that honor the package `browser` condition use
+`@noble/hashes` for SHA3-512; Node keeps `node:crypto`.
+
+```ts
+import {
+  triangulateAuthorizedDatasetV1,
+  verifyDatasetV1WithIntent,
+  createPortableVerificationReportV1,
+} from "@veraanchor/verifier/dataset";
+```
+
+File bytes are supplied as `Uint8Array` chunks (for example `File.stream()`).
+The SDK limits still apply (5,000 files, 1 GiB). Results are identical to the
+Node `"."` export; the test suite checks this against the golden vectors.
+
 ## Policy decisions
 
 Policy evaluation keeps application acceptance separate from verification mechanics:

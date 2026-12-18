@@ -1,5 +1,6 @@
 import type { VerificationReport } from "../contracts/verification.js";
 import { sha3_512Hex } from "../crypto/sha3.js";
+import { domainTextBytes, utf8Length } from "../internal/bytesV1.js";
 
 export const VERIFICATION_CORE_SCHEMA_VERSION = "va.verification-core.v1";
 const DOMAIN = "va:verification-core:v1";
@@ -179,7 +180,7 @@ export function canonicalizeVerificationCoreV1(input: VerificationReport): strin
   }
   const canonical = JSON.stringify({ schema_version: VERIFICATION_CORE_SCHEMA_VERSION,
     intent: { subject: subject(intent.subject), expected }, findings, observations });
-  if (Buffer.byteLength(canonical, "utf8") > MAX_CANONICAL_BYTES) {
+  if (utf8Length(canonical) > MAX_CANONICAL_BYTES) {
     throw new RangeError("Verification core exceeds size limit");
   }
   return canonical;
@@ -188,6 +189,5 @@ export function canonicalizeVerificationCoreV1(input: VerificationReport): strin
 /** Unauthenticated content digest, NOT proof that these checks were performed. */
 export function computeVerificationCoreDigestV1(input: VerificationReport): string {
   const canonical = canonicalizeVerificationCoreV1(input);
-  return sha3_512Hex(Buffer.concat([Buffer.from(DOMAIN, "utf8"), Buffer.from([0]),
-    Buffer.from(canonical, "utf8")]));
+  return sha3_512Hex(domainTextBytes(DOMAIN, canonical));
 }

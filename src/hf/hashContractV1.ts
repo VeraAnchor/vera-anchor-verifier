@@ -1,4 +1,5 @@
 import type { ExpectedCommitment, VerificationOutcome } from "../contracts/verification.js";
+import { concatBytes, u16be, u32be, utf8Bytes, utf8Length } from "../internal/bytesV1.js";
 import { normalizeSha3_512Digest, sha3_512Hex } from "../crypto/sha3.js";
 
 /** HF v1 hashing is distinct from Core's unframed canonical-object hashes. */
@@ -12,7 +13,7 @@ const MAX_JSON_DEPTH = 64;
 const MAX_JSON_KEYS = 200_000;
 const MAX_JSON_ARRAY_LENGTH = 200_000;
 const DOMAIN_RE = /^[a-z0-9][a-z0-9._:/-]{0,63}$/;
-const FRAME_MAGIC = Buffer.from(HF_V1_FRAME_ID, "utf8");
+const FRAME_MAGIC = utf8Bytes(HF_V1_FRAME_ID);
 
 type JsonMaterial = Readonly<{ material: "json"; value: unknown }>;
 type RawMaterial = Readonly<{ material: "raw"; bytes: Uint8Array }>;
@@ -64,7 +65,7 @@ export function canonicalizeHfV1Json(value: unknown): Uint8Array {
     }
     if (typeof node === "string") {
       const result = quoted(node);
-      chargeBudget(budget, Buffer.byteLength(result, "utf8"));
+      chargeBudget(budget, utf8Length(result));
       return result;
     }
     if (typeof node === "boolean") {
@@ -79,7 +80,7 @@ export function canonicalizeHfV1Json(value: unknown): Uint8Array {
     }
     if (typeof node === "bigint") {
       const result = quoted(node.toString(10));
-      chargeBudget(budget, Buffer.byteLength(result, "utf8"));
+      chargeBudget(budget, utf8Length(result));
       return result;
     }
     if (typeof node !== "object") {
@@ -109,13 +110,13 @@ export function canonicalizeHfV1Json(value: unknown): Uint8Array {
     const entries: string[] = [];
     for (const key of sorted) {
       const field = quoted(key);
-      chargeBudget(budget, Buffer.byteLength(field, "utf8") + 1);
+      chargeBudget(budget, utf8Length(field) + 1);
       entries.push(`${field}:${walk(object[key], depth + 1)}`);
     }
     return `{${entries.join(",")}}`;
   }
 
-  return Buffer.from(walk(value, 0), "utf8");
+  return utf8Bytes(walk(value, 0));
 }
 
 export function normalizeHfV1Domain(domain: string): string {
@@ -132,18 +133,11 @@ export function frameHfV1(domain: string, payload: Uint8Array): Uint8Array {
   if (payload.byteLength > MAX_HF_V1_PAYLOAD_BYTES) {
     throw new RangeError("HF v1 payload exceeds SDK byte limit");
   }
-  const domainBytes = Buffer.from(normalized, "utf8");
-  const header = Buffer.alloc(FRAME_MAGIC.length + 1 + 2 + domainBytes.length + 4);
-  let offset = 0;
-  FRAME_MAGIC.copy(header, offset);
-  offset += FRAME_MAGIC.length;
-  header[offset++] = 0;
-  header.writeUInt16BE(domainBytes.length, offset);
-  offset += 2;
-  domainBytes.copy(header, offset);
-  offset += domainBytes.length;
-  header.writeUInt32BE(payload.byteLength, offset);
-  return Buffer.concat([header, Buffer.from(payload)]);
+  const domainBytes = utf8Bytes(normalized);
+  return concatBytes([
+    FRAME_MAGIC, Uint8Array.of(0), u16be(domainBytes.length), domainBytes,
+    u32be(payload.byteLength), payload,
+  ]);
 }
 
 function payloadBytes(material: HfV1Material): Uint8Array {
@@ -154,7 +148,7 @@ function payloadBytes(material: HfV1Material): Uint8Array {
       if (typeof material.text !== "string") {
         throw new TypeError("HF v1 UTF-8 material must be a string");
       }
-      const bytes = Buffer.from(material.text, "utf8");
+      const bytes = utf8Bytes(material.text);
       if (bytes.byteLength > MAX_HF_V1_PAYLOAD_BYTES) {
         throw new RangeError("HF v1 text exceeds SDK byte limit");
       }

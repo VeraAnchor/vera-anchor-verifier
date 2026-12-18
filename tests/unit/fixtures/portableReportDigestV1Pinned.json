@@ -1,0 +1,5 @@
+{
+  "source": "Portable report digest for verifyDatasetV1WithIntent(basic-v1 bundle, hash-only receipt, sources, empty expected, no network), kind 'verification'. Generated once from the pre-0.3.1 code.",
+  "case_id": "basic-v1",
+  "report_sha3_512": "dec9386498bff9080817a8bffb171d6bece6bec716e47087bf896aaecd3d393ddbd27cc310702af567b8bbda04e63312c101749eaf01ce969a7443135b84a42e"
+}

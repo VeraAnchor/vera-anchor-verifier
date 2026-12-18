@@ -1,5 +1,6 @@
 import type { VerificationReport, VerificationOutcome } from "../contracts/verification.js";
 import { sha3_512Hex } from "../crypto/sha3.js";
+import { domainTextBytes, utf8Length } from "../internal/bytesV1.js";
 import { canonicalizeVerificationCoreV1, computeVerificationCoreDigestV1 } from "./coreV1.js";
 import { PORTABLE_VERIFICATION_REPORT_SCHEMA_VERSION } from "./portableV1.js";
 
@@ -136,7 +137,7 @@ function cloneJson(value: unknown): Json {
   };
   const copy = visit(value, 0);
   // The on-disk envelope adds one digest field to the bounded canonical base.
-  if (Buffer.byteLength(JSON.stringify(copy), "utf8") > MAX_BYTES + 256) {
+  if (utf8Length(JSON.stringify(copy)) > MAX_BYTES + 256) {
     throw new RangeError("Portable report exceeds size limit");
   }
   return copy;
@@ -445,8 +446,8 @@ function checked(value: unknown): Checked {
   const ctx = context(kind, clone.context, report);
   const base = Object.fromEntries(Object.entries(clone).filter(([key]) => key !== "report_sha3_512")) as Row;
   const serialized = JSON.stringify(base);
-  if (Buffer.byteLength(serialized, "utf8") > MAX_BYTES) throw new RangeError("Portable report exceeds size limit");
-  const digest = sha3_512Hex(Buffer.concat([Buffer.from(DOMAIN, "utf8"), Buffer.from([0]), Buffer.from(serialized, "utf8")]));
+  if (utf8Length(serialized) > MAX_BYTES) throw new RangeError("Portable report exceeds size limit");
+  const digest = sha3_512Hex(domainTextBytes(DOMAIN, serialized));
   if (digest !== reportHash) throw new DigestError("PORTABLE_REPORT_DIGEST_MISMATCH");
   return { kind, core, context: ctx, serialized };
 }
