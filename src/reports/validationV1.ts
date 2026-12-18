@@ -370,9 +370,11 @@ function context(kind: string, value: Json | undefined, report: VerificationRepo
     const relationshipConflict = rels.some((entry) => object(entry, "relationship").status === "conflict");
     const resolutionConflict = mirrorStatus === "conflict" ||
       eventStatus === "invalid" || eventStatus === "conflict";
+    const findingFailure = report.findings.some((entry) => entry.outcome === "fail");
     const complete = coreStatus === "resolved" && mirrorStatus === "resolved" && eventStatus === "resolved" &&
       rels.every((entry) => object(entry, "relationship").status === "consistent");
-    const expectedState = relationshipConflict || resolutionConflict ? "conflict" : complete ? "consistent" : "incomplete";
+    const expectedState = relationshipConflict || resolutionConflict || findingFailure ? "conflict" :
+      complete ? "consistent" : "incomplete";
     if (state !== expectedState) throw new TypeError("Inconsistent authorized Dataset aggregate");
   } else if (kind === "authorized_ingest_triangulation") {
     shape(value, "authorized Ingest triangulation context", ["consistency", "relationships", "resolution"]);
