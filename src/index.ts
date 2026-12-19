@@ -220,7 +220,7 @@ export { PORTABLE_VERIFICATION_REPORT_SCHEMA_VERSION, createPortableVerification
 export type { PortableVerificationReportV1, PortableVerificationReportV1Input } from "./reports/portableV1.js";
 
 export { validatePortableVerificationReportV1, comparePortableVerificationReportsV1 } from "./reports/validationV1.js";
-export type { PortableVerificationReportValidationV1, PortableVerificationReportComparisonV1 } from "./reports/validationV1.js";
+export type { PortableAggregateInterpretationV1, PortableVerificationReportValidationV1, PortableVerificationReportComparisonV1 } from "./reports/validationV1.js";
 
 // Exact policy evaluation. Saved reports remain unauthenticated and cannot grant allow.
 export { VERIFICATION_POLICY_SCHEMA_VERSION } from "./policy/contractV1.js";

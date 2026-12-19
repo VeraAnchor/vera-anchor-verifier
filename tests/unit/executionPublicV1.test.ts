@@ -238,6 +238,25 @@ describe("execution public-policy conformance", () => {
     expect(result.policy.reason_codes).toContain("POLICY_PUBLIC_EVIDENCE_INCOMPLETE");
   });
 
+  it("reports a failed local execution check as source_failed and still denies", async () => {
+    const m = mock();
+    const scoped = { ...assertion(evidence()), profile: "execution-v1" as const, expected_program: "other" };
+    const verified = verifyExecutionV1WithIntent(scoped);
+    const result = await triangulateExecutionWithPolicyV1(m.config, scoped, { ...policy(),
+      execution_scope: verified.verification_scope });
+    expect(result.report.core.findings.find((f) => f.check_id === "intent.program")?.outcome).toBe("fail");
+    expect(result.report.context.triangulation).toMatchObject({ consistency: "source_failed" });
+    // Mirror and the public record agree, so the public status is not a conflict.
+    expect(result.report.context.public_execution).toMatchObject({ status: "resolved", mirror_status: "resolved" });
+    expect(validatePortableVerificationReportV1(result.report).status).toBe("valid");
+    expect(result.policy.decision).toBe("deny");
+    expect(result.policy.requirements).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: "verification.public_evidence", outcome: "fail",
+        reason_code: "POLICY_PUBLIC_EVIDENCE_SOURCE_FAILED" }),
+    ]));
+    expect(result.policy.reason_codes.some((code) => code.includes("CONFLICT"))).toBe(false);
+  });
+
   it("rejects wrong-network relying-party policies without public fetches", async () => {
     const m = mock();
     await expect(triangulateExecutionWithPolicyV1(m.config, input(), {

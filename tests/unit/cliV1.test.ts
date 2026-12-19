@@ -421,8 +421,12 @@ describe("public SAGE execution verifier CLI", () => {
       );
       expect(publicRequirement).toBeDefined();
       expect(["unresolved", "fail"]).toContain(publicRequirement.outcome);
-      expect(publicRequirement.reason_code).toBe(publicRequirement.outcome === "fail" ?
-        "POLICY_PUBLIC_EVIDENCE_CONFLICT" : "POLICY_PUBLIC_EVIDENCE_INCOMPLETE");
+      // A failed requirement names a contradiction as a conflict and a local
+      // execution check failure as a source failure, never one for the other.
+      const aggregate = out.output.result.report.context.triangulation?.consistency;
+      expect(publicRequirement.reason_code).toBe(publicRequirement.outcome !== "fail" ?
+        "POLICY_PUBLIC_EVIDENCE_INCOMPLETE" : aggregate === "source_failed" ?
+          "POLICY_PUBLIC_EVIDENCE_SOURCE_FAILED" : "POLICY_PUBLIC_EVIDENCE_CONFLICT");
       expect(out.output.result.policy.reason_codes).toContain(publicRequirement.reason_code);
 
       expect(decision).not.toBe("allow");

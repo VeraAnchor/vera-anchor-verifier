@@ -228,6 +228,7 @@ function aggregate(
   if (hcs === "conflict" || ingest === "conflict" || parsed.status === "invalid" || parsed.status === "conflict") {
     return "conflict";
   }
+  if (hcs === "source_failed" || ingest === "source_failed") return "source_failed";
   if (hcs !== "consistent" || ingest !== "consistent" || parsed.status !== "resolved") {
     return "incomplete";
   }

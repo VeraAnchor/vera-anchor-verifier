@@ -23,6 +23,19 @@ const AUTHORIZED_RELATIONSHIPS = ["provided_authorized", "authorized_hedera"];
 type Json = null | string | number | boolean | Json[] | { [key: string]: Json };
 type Row = Record<string, Json>;
 
+/**
+ * How a valid triangulation report's recorded aggregate relates to the current
+ * rules. `legacy_rule_applied` is true when the recorded label is accepted only
+ * under an earlier release's rule (for example `conflict` for a source failure
+ * that the current rules derive as `source_failed`). Validation output only;
+ * not part of the report or its digest.
+ */
+export type PortableAggregateInterpretationV1 = Readonly<{
+  recorded: string;
+  current: string;
+  legacy_rule_applied: boolean;
+}>;
+
 export type PortableVerificationReportValidationV1 = Readonly<{
   status: "valid" | "invalid";
   reason_code: "PORTABLE_REPORT_INVALID" | "PORTABLE_CORE_DIGEST_MISMATCH" |
@@ -30,6 +43,8 @@ export type PortableVerificationReportValidationV1 = Readonly<{
   /** Validity means internal structure and content digests only. */
   authenticity: "not_checked";
   evidence_recomputation: "not_performed";
+  /** Present only for a valid report whose kind records an aggregate consistency. */
+  aggregate_interpretation?: PortableAggregateInterpretationV1;
 }>;
 
 export type PortableVerificationReportComparisonV1 = Readonly<{
@@ -40,7 +55,8 @@ export type PortableVerificationReportComparisonV1 = Readonly<{
   evidence_recomputation: "not_performed";
 }>;
 
-type Checked = Readonly<{ kind: string; core: Row; context: Row; serialized: string }>;
+type Aggregate = Readonly<{ recorded: string; current: string }>;
+type Checked = Readonly<{ kind: string; core: Row; context: Row; serialized: string; aggregate: Aggregate | null }>;
 
 function object(value: Json | undefined, name: string): Row {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -243,12 +259,75 @@ function relationships(
   return entries;
 }
 
-function consistency(value: Json | undefined, rels: Json[]): string {
-  const state = oneOf(value, "triangulation consistency", ["consistent", "conflict", "incomplete"]);
+// A failed triangulation.* finding records a contradiction between independent
+// observations; any other failed finding is a local source-check failure.
+function contradictionFinding(report: VerificationReport): boolean {
+  return report.findings.some((f) => f.outcome === "fail" && f.check_id.startsWith("triangulation."));
+}
+
+function sourceFailureFinding(report: VerificationReport): boolean {
+  return report.findings.some((f) => f.outcome === "fail" && !f.check_id.startsWith("triangulation."));
+}
+
+/** A required source check is present but explicitly not established (not pass, not fail). */
+function sourceNotEstablished(report: VerificationReport): boolean {
+  const kind = report.intent.subject.kind;
+  return [`${kind}.source_binding`, `${kind}.bundle_consistency`, "intent.subject"].some((id) => {
+    const outcome = report.findings.find((f) => f.check_id === id)?.outcome;
+    return outcome !== undefined && outcome !== "pass" && outcome !== "fail";
+  });
+}
+
+/**
+ * `source_failed` (added in 0.4.0) is accepted only where the current rule
+ * derives it. `conflict` keeps its earlier acceptance, so reports saved by
+ * earlier releases, which labelled a source failure as conflict, stay valid.
+ */
+function consistency(value: Json | undefined, rels: Json[], report: VerificationReport): string {
+  const state = oneOf(value, "triangulation consistency", ["consistent", "conflict", "source_failed", "incomplete"]);
   if (state === "consistent" && (rels.length === 0 || rels.some((rel) => object(rel, "relationship").status !== "consistent"))) {
     throw new TypeError("Incomplete triangulation cannot be consistent");
   }
+  if (state === "source_failed" && (rels.some((rel) => object(rel, "relationship").status === "conflict") ||
+      contradictionFinding(report) || !sourceFailureFinding(report))) {
+    throw new TypeError("Inconsistent source failure aggregate");
+  }
   return state;
+}
+
+/**
+ * Accepted aggregates: contradiction outranks a source failure, which outranks
+ * unavailable evidence. consistent keeps its earlier acceptance; incomplete is
+ * also accepted while a required source check is present and not established.
+ */
+function authorizedAggregates(
+  report: VerificationReport, contradiction: boolean, complete: boolean, legacySourceConflict: boolean,
+): readonly string[] {
+  if (contradiction || contradictionFinding(report)) return ["conflict"];
+  if (sourceFailureFinding(report)) {
+    // Releases before 0.4.0 ignored source findings here (complete ? consistent :
+    // incomplete), and Dataset 0.3.2 labelled the source failure conflict. Reports
+    // built from such results stay valid; only the current builder emits source_failed.
+    const legacy = complete ? "consistent" : "incomplete";
+    return legacySourceConflict ? ["source_failed", "conflict", legacy] : ["source_failed", legacy];
+  }
+  if (!complete) return ["incomplete"];
+  return sourceNotEstablished(report) ? ["incomplete", "consistent"] : ["consistent"];
+}
+
+/**
+ * The aggregate the current rules give a public or execution report. It differs
+ * from the recorded label only in the stricter direction: a contradiction is
+ * conflict, a source failure is source_failed, and consistent with a required
+ * source check present but not established is incomplete.
+ */
+function currentTriangulationAggregate(
+  report: VerificationReport, rels: Json[], contradiction: boolean, recorded: string,
+): string {
+  const statuses = rels.map((rel) => object(rel, "relationship").status);
+  if (contradiction || statuses.includes("conflict") || contradictionFinding(report)) return "conflict";
+  if (sourceFailureFinding(report)) return "source_failed";
+  return recorded === "consistent" && sourceNotEstablished(report) ? "incomplete" : recorded;
 }
 
 function publicExecution(value: Json | undefined, resolved: boolean): Row {
@@ -321,8 +400,9 @@ function executionTargets(value: Json | undefined, report: VerificationReport): 
   }
 }
 
-function context(kind: string, value: Json | undefined, report: VerificationReport): Row {
+function context(kind: string, value: Json | undefined, report: VerificationReport): { row: Row; aggregate: Aggregate | null } {
   const row = object(value, "portable report context");
+  let aggregate: Aggregate | null = null;
   if (kind === "verification") {
     shape(value, "verification context", []);
     if (report.intent.subject.kind === "execution") throw new TypeError("Execution requires scoped report");
@@ -339,7 +419,8 @@ function context(kind: string, value: Json | undefined, report: VerificationRepo
       throw new TypeError("Invalid public triangulation subject");
     }
     const rels = relationships(row.relationships, report, PUBLIC_RELATIONSHIPS);
-    consistency(row.consistency, rels);
+    const state = consistency(row.consistency, rels, report);
+    aggregate = { recorded: state, current: currentTriangulationAggregate(report, rels, false, state) };
     const resolution = shape(row.resolution, "public resolution", ["public_record", "publication_disclosure", "hedera_mirror"]);
     oneOf(resolution.public_record, "public record status", RESOLUTION);
     oneOf(resolution.publication_disclosure, "publication disclosure status", RESOLUTION);
@@ -351,7 +432,7 @@ function context(kind: string, value: Json | undefined, report: VerificationRepo
       throw new TypeError("Invalid authorized Dataset triangulation subject");
     }
     const rels = relationships(row.relationships, report, AUTHORIZED_RELATIONSHIPS);
-    const state = consistency(row.consistency, rels);
+    const state = consistency(row.consistency, rels, report);
     const ids = new Set(rels.map((entry) => object(entry, "relationship").id));
     for (const id of AUTHORIZED_RELATIONSHIPS) {
       if (!ids.has(id)) throw new TypeError("Missing authorized Dataset relationship");
@@ -370,12 +451,11 @@ function context(kind: string, value: Json | undefined, report: VerificationRepo
     const relationshipConflict = rels.some((entry) => object(entry, "relationship").status === "conflict");
     const resolutionConflict = mirrorStatus === "conflict" ||
       eventStatus === "invalid" || eventStatus === "conflict";
-    const findingFailure = report.findings.some((entry) => entry.outcome === "fail");
     const complete = coreStatus === "resolved" && mirrorStatus === "resolved" && eventStatus === "resolved" &&
       rels.every((entry) => object(entry, "relationship").status === "consistent");
-    const expectedState = relationshipConflict || resolutionConflict || findingFailure ? "conflict" :
-      complete ? "consistent" : "incomplete";
-    if (state !== expectedState) throw new TypeError("Inconsistent authorized Dataset aggregate");
+    const accepted = authorizedAggregates(report, relationshipConflict || resolutionConflict, complete, true);
+    if (!accepted.includes(state)) throw new TypeError("Inconsistent authorized Dataset aggregate");
+    aggregate = { recorded: state, current: accepted[0] as string };
   } else if (kind === "authorized_ingest_triangulation") {
     shape(value, "authorized Ingest triangulation context", ["consistency", "relationships", "resolution"]);
     if (report.intent.subject.kind !== "ingest" ||
@@ -383,7 +463,7 @@ function context(kind: string, value: Json | undefined, report: VerificationRepo
       throw new TypeError("Invalid authorized Ingest triangulation subject");
     }
     const rels = relationships(row.relationships, report, AUTHORIZED_RELATIONSHIPS);
-    const state = consistency(row.consistency, rels);
+    const state = consistency(row.consistency, rels, report);
     const ids = new Set(rels.map((entry) => object(entry, "relationship").id));
     for (const id of AUTHORIZED_RELATIONSHIPS) {
       if (!ids.has(id)) throw new TypeError("Missing authorized Ingest relationship");
@@ -404,8 +484,10 @@ function context(kind: string, value: Json | undefined, report: VerificationRepo
       receiptStatus === "invalid" || receiptStatus === "conflict";
     const complete = coreStatus === "resolved" && mirrorStatus === "resolved" && receiptStatus === "resolved" &&
       rels.every((entry) => object(entry, "relationship").status === "consistent");
-    const expectedState = relationshipConflict || resolutionConflict ? "conflict" : complete ? "consistent" : "incomplete";
-    if (state !== expectedState) throw new TypeError("Inconsistent authorized Ingest aggregate");
+    // Releases before 0.4.0 could not build an Ingest report for a source failure.
+    const accepted = authorizedAggregates(report, relationshipConflict || resolutionConflict, complete, false);
+    if (!accepted.includes(state)) throw new TypeError("Inconsistent authorized Ingest aggregate");
+    aggregate = { recorded: state, current: accepted[0] as string };
   } else if (kind === "execution_triangulation") {
     if (report.intent.subject.kind !== "execution") throw new TypeError("Invalid execution triangulation subject");
     const resolved = Object.hasOwn(row, "triangulation");
@@ -418,16 +500,20 @@ function context(kind: string, value: Json | undefined, report: VerificationRepo
       hash(row.source_core_sha3_512, "source core digest");
       const tri = shape(row.triangulation, "execution triangulation", ["consistency", "relationships", "targets", "plan_relationships"]);
       const rels = relationships(tri.relationships, report, PUBLIC_RELATIONSHIPS);
-      consistency(tri.consistency, rels);
+      const state = consistency(tri.consistency, rels, report);
       executionTargets(tri.targets, report);
       planRelationships(tri.plan_relationships);
       const resolvedStatus = tri.consistency === "conflict" || pub.mirror_status === "conflict" ? "conflict" : pub.mirror_status;
       if (pub.status !== resolvedStatus) throw new TypeError("Inconsistent resolved execution status");
+      // A Mirror conflict is a contradiction; it can never be reported as a source failure.
+      const mirrorConflict = pub.mirror_status === "conflict";
+      if (state === "source_failed" && mirrorConflict) throw new TypeError("Inconsistent source failure aggregate");
+      aggregate = { recorded: state, current: currentTriangulationAggregate(report, rels, mirrorConflict, state) };
     }
   } else {
     throw new TypeError("Unsupported portable report kind");
   }
-  return row;
+  return { row, aggregate };
 }
 
 function checked(value: unknown): Checked {
@@ -445,13 +531,13 @@ function checked(value: unknown): Checked {
   const computedCore = computeVerificationCoreDigestV1(core as unknown as VerificationReport);
   if (computedCore !== coreHash) throw new DigestError("PORTABLE_CORE_DIGEST_MISMATCH");
   const report = core as unknown as VerificationReport;
-  const ctx = context(kind, clone.context, report);
+  const { row: ctx, aggregate } = context(kind, clone.context, report);
   const base = Object.fromEntries(Object.entries(clone).filter(([key]) => key !== "report_sha3_512")) as Row;
   const serialized = JSON.stringify(base);
   if (utf8Length(serialized) > MAX_BYTES) throw new RangeError("Portable report exceeds size limit");
   const digest = sha3_512Hex(domainTextBytes(DOMAIN, serialized));
   if (digest !== reportHash) throw new DigestError("PORTABLE_REPORT_DIGEST_MISMATCH");
-  return { kind, core, context: ctx, serialized };
+  return { kind, core, context: ctx, serialized, aggregate };
 }
 
 class DigestError extends Error {
@@ -463,9 +549,11 @@ class DigestError extends Error {
 /** Checks only saved-document structure and self-consistency, never evidence authenticity. */
 export function validatePortableVerificationReportV1(value: unknown): PortableVerificationReportValidationV1 {
   try {
-    checked(value);
+    const { aggregate } = checked(value);
     return Object.freeze({ status: "valid", reason_code: null,
-      authenticity: "not_checked", evidence_recomputation: "not_performed" });
+      authenticity: "not_checked", evidence_recomputation: "not_performed",
+      ...(aggregate ? { aggregate_interpretation: Object.freeze({ recorded: aggregate.recorded,
+        current: aggregate.current, legacy_rule_applied: aggregate.recorded !== aggregate.current }) } : {}) });
   } catch (error) {
     if (!(error instanceof TypeError || error instanceof RangeError || error instanceof DigestError)) throw error;
     return Object.freeze({ status: "invalid",

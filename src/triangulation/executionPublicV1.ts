@@ -44,14 +44,19 @@ export async function triangulatePublicExecutionV1(
   const mirror = await resolveExecutionHederaV1(config.mirror ?? {}, {
     subject: plan.source_report.intent.subject, targets: plan.hedera_targets,
   });
-  const comparison = compareEvidenceTriangulationV1({
+  const compared = compareEvidenceTriangulationV1({
     ...plan.triangulation,
     observations: Object.freeze([...plan.triangulation.observations, mirror.observation]),
   });
+  // A Mirror conflict is a contradiction: the aggregate is conflict even when a
+  // local source check also failed, so it always agrees with the public status.
+  const comparison = mirror.status === "conflict" && compared.consistency !== "conflict"
+    ? Object.freeze({ ...compared, consistency: "conflict" as const }) : compared;
   const status = mirror.status === "conflict" || comparison.consistency === "conflict"
     ? "conflict" : mirror.status;
-  const reason_code = comparison.consistency === "conflict" && mirror.status !== "conflict"
-    ? "EXECUTION_SOURCE_OR_COMPARISON_CONFLICT" : mirror.reason_code;
+  const reason_code = mirror.status === "conflict" ? mirror.reason_code
+    : comparison.consistency === "conflict" ? "EXECUTION_COMPARISON_CONFLICT"
+      : comparison.consistency === "source_failed" ? "EXECUTION_SOURCE_VERIFICATION_FAILED" : mirror.reason_code;
   return Object.freeze({ status, reason_code,
     public_record_acquisition: "resolved" as const, hedera_resolution: mirror.status,
     plan, mirror, comparison });

@@ -51,7 +51,7 @@ export type TriangulationFactResultV1 = Readonly<{
 
 export type TriangulationRelationshipResultV1 = Readonly<{
   id: TriangulationRelationshipId;
-  status: EvidenceConsistency | "not_applicable";
+  status: Exclude<EvidenceConsistency, "source_failed"> | "not_applicable";
   fact_comparisons: readonly TriangulationFactResultV1[];
 }>;
 
@@ -196,6 +196,16 @@ function compareFacts(
   return { outcome: matches ? "pass" : "fail", reason: matches ? null : "FACT_MISMATCH" };
 }
 
+/** Failed triangulation findings record contradictions between independent observations. */
+export function isContradictionFindingV1(finding: VerificationFinding): boolean {
+  return finding.outcome === "fail" && finding.check_id.startsWith("triangulation.");
+}
+
+/** Any other failed finding is a local source-verification failure. */
+export function isSourceFailureFindingV1(finding: VerificationFinding): boolean {
+  return finding.outcome === "fail" && !finding.check_id.startsWith("triangulation.");
+}
+
 function aggregate(results: readonly TriangulationFactResultV1[]): TriangulationRelationshipResultV1["status"] {
   if (results.length === 0 || results.every((check) => check.outcome === "skipped")) return "not_applicable";
   if (results.some((check) => check.outcome === "fail")) return "conflict";
@@ -307,14 +317,18 @@ export function compareEvidenceTriangulationV1(input: TriangulationV1Input): Tri
   const requiredResults = requiredSourceChecks.map((id) =>
     input.source_report.findings.find((entry) => entry.check_id === id)?.outcome,
   );
+  // A failed source check is reported as source_failed, never promoted to a
+  // conflict; conflict is reserved for contradictions between observations.
   const consistency: EvidenceConsistency =
-    input.source_report.findings.some((entry) => entry.outcome === "fail") ||
+    input.source_report.findings.some(isContradictionFindingV1) ||
     results.some((entry) => entry.status === "conflict")
       ? "conflict"
-      : requiredResults.some((outcome) => outcome !== "pass") ||
-          results.length === 0 || results.some((entry) => entry.status !== "consistent")
-        ? "incomplete"
-        : "consistent";
+      : input.source_report.findings.some(isSourceFailureFindingV1)
+        ? "source_failed"
+        : requiredResults.some((outcome) => outcome !== "pass") ||
+            results.length === 0 || results.some((entry) => entry.status !== "consistent")
+          ? "incomplete"
+          : "consistent";
   const observations = [...input.source_report.observations, ...input.observations];
   return Object.freeze({
     consistency,

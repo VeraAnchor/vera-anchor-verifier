@@ -234,7 +234,7 @@ describe("Phase 3A: pure source-aware triangulation comparison", () => {
     expect(result.report.findings).toEqual(report.findings);
   });
 
-  it("marks a false source integrity finding as conflict even if a comparison matches", async () => {
+  it("marks a false source integrity finding as source_failed, not conflict, even if a comparison matches", async () => {
     const report = await datasetReport();
     const flawed: VerificationReport = {
       ...report,
@@ -249,7 +249,7 @@ describe("Phase 3A: pure source-aware triangulation comparison", () => {
       observations: [publicRecord(flawed, [available("dataset.fingerprint", String(fingerprint.value))])],
       relationships: [sourcePlan("fingerprint", "dataset_fingerprint", "dataset.fingerprint")],
     });
-    expect(result.consistency).toBe("conflict");
+    expect(result.consistency).toBe("source_failed");
     expect(result.relationships[0]?.status).toBe("consistent");
   });
 

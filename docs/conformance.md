@@ -18,7 +18,9 @@ Release qualification includes:
 - Vera Anchor Explorer public-record resolution;
 - Hedera Mirror corroboration;
 - portable report validation and policy evaluation;
-- positive and adversarial cases for supported commitment and resolver boundaries.
+- positive and adversarial cases for supported commitment and resolver boundaries;
+- the source-failure aggregate matrix (source x registry x observation, 36 cells) for authorized Dataset and Ingest triangulation, plus 8 public execution cells (Mirror x source x comparison), shared byte-for-byte with the Python SDK (`tests/unit/fixtures/sourceFailureAggregateMatrixV1.json`);
+- portable reports saved by `@veraanchor/verifier` 0.3.1 and 0.3.2 and `vera-anchor-verifier` 0.2.1 and 0.2.2, including `execution_triangulation` reports, which must validate unchanged and report the expected `aggregate_interpretation` (`tests/unit/fixtures/legacyPortableReportsV1.json`, `tests/unit/fixtures/legacyExecutionReportsV1.json`).
 
 Live tests depend on external public services and therefore validate both the verifier's live acquisition and verification paths and the continued availability of the pinned public evidence. A live service outage or unavailable observation is not treated as a successful verification result.
 

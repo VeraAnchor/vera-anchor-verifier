@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { VerificationObservation, VerificationReport } from "../../src/contracts/verification.js";
 import type { AuthorizedHcsObservationsV1Result } from "../../src/resolvers/authorizedObservationV1.js";
 import { parseDatasetRegistryVersionCreatedV1 } from "../../src/profiles/dataset/registryEventV1.js";
+import { sha3_512Hex } from "../../src/crypto/sha3.js";
+import { domainTextBytes } from "../../src/internal/bytesV1.js";
 import { createPortableVerificationReportV1 } from "../../src/reports/portableV1.js";
 import { validatePortableVerificationReportV1 } from "../../src/reports/validationV1.js";
 import { triangulateAuthorizedDatasetV1 } from "../../src/triangulation/authorizedDatasetV1.js";
@@ -21,6 +23,9 @@ const FINGERPRINT = "a".repeat(128);
 const MESSAGE_DIGEST = "b".repeat(128);
 const VERSION_ID = "11111111-1111-4111-8111-111111111111";
 const SOURCE_FAIL_REPORT_SHA3_512 =
+  "9488f28eb57bf5293c9ec8f8ec8e383418b6ef6f122e6950b953078ba6f9c60dd7117c5f69a3f511c4c2dac5449ed66b274586fbd5e686226658972352b96ade";
+// The same report as produced by 0.3.2, which labelled the source failure "conflict".
+const LEGACY_SOURCE_FAIL_REPORT_SHA3_512 =
   "c336664546df4fc2ca3b3a06d363fe9c7a25a364b880252dd930e3a0b83af924ca694344b1297997e1f135d990678985376671b2edabd3d9c0ee8d880773ac2f";
 const SUBJECT = Object.freeze({ kind: "dataset" as const, id: DATASET_KEY, hedera_network: NETWORK });
 const CORE = Object.freeze({ base_url: "https://core.example.test", auth_provider: { authorize: vi.fn() } });
@@ -209,7 +214,7 @@ describe("authorized Dataset v1 profile", () => {
       return triangulateAuthorizedDatasetV1({ core: CORE }, input);
     };
     const out = await run();
-    expect(out.consistency).toBe("conflict");
+    expect(out.consistency).toBe("source_failed");
     expect(out.relationships.map((entry) => entry.status)).toEqual(["consistent", "consistent"]);
     expect(out.resolution).toEqual({ authorized_core: "resolved", hedera_mirror: "resolved", dataset_registry_event: "resolved" });
     expect(out.report.findings.find((entry) => entry.check_id === "dataset.source_binding")).toMatchObject({
@@ -219,7 +224,7 @@ describe("authorized Dataset v1 profile", () => {
       .toEqual(["dataset.source_binding"]);
 
     const portable = createPortableVerificationReportV1({ kind: "authorized_dataset_triangulation", result: out });
-    expect(portable.context).toMatchObject({ consistency: "conflict" });
+    expect(portable.context).toMatchObject({ consistency: "source_failed" });
     expect(portable.core.findings.find((entry) => entry.check_id === "dataset.source_binding")?.outcome).toBe("fail");
     expect(validatePortableVerificationReportV1(portable).status).toBe("valid");
     const again = createPortableVerificationReportV1({ kind: "authorized_dataset_triangulation", result: await run() });
@@ -227,8 +232,23 @@ describe("authorized Dataset v1 profile", () => {
     expect(again.core_sha3_512).toBe(portable.core_sha3_512);
     expect(portable.report_sha3_512).toBe(SOURCE_FAIL_REPORT_SHA3_512);
 
+    // Digest computation is unchanged: relabelling the aggregate as 0.3.2 did
+    // reproduces the 0.3.2 digest, and that saved report still validates.
+    const { report_sha3_512: _digest, ...base } = { ...portable, context: { ...portable.context, consistency: "conflict" } };
+    void _digest;
+    const sorted = (value: unknown): unknown => Array.isArray(value) ? value.map(sorted) :
+      value !== null && typeof value === "object"
+        ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted((value as Record<string, unknown>)[key])]))
+        : value;
+    const legacyDigest = sha3_512Hex(domainTextBytes("va:portable-verification-report:v1", JSON.stringify(sorted(base))));
+    expect(legacyDigest).toBe(LEGACY_SOURCE_FAIL_REPORT_SHA3_512);
+    expect(validatePortableVerificationReportV1({ ...base, report_sha3_512: legacyDigest }))
+      .toMatchObject({ status: "valid", reason_code: null });
+
     expect(() => createPortableVerificationReportV1({ kind: "authorized_dataset_triangulation",
       result: { ...out, consistency: "incomplete" } })).toThrow("Inconsistent authorized Dataset aggregate");
+    expect(() => createPortableVerificationReportV1({ kind: "authorized_dataset_triangulation",
+      result: { ...out, consistency: "conflict" } })).toThrow("Inconsistent authorized Dataset aggregate");
   });
 
   it("still builds a conflict report for a relationship conflict", async () => {

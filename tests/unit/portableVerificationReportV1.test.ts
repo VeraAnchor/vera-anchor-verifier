@@ -232,9 +232,13 @@ describe("saved portable report integrity and comparison", () => {
       createPortableVerificationReportV1({ kind: "execution_triangulation", result: publicExecution() }),
     ];
     for (const candidate of candidates) {
+      const recorded = (candidate.context.consistency ??
+        (candidate.context.triangulation as { consistency?: string } | undefined)?.consistency) as string | undefined;
       expect(validatePortableVerificationReportV1(copy(candidate))).toEqual({
         status: "valid", reason_code: null,
         authenticity: "not_checked", evidence_recomputation: "not_performed",
+        // Reports built by the current builder never need an earlier release's rule.
+        ...(recorded ? { aggregate_interpretation: { recorded, current: recorded, legacy_rule_applied: false } } : {}),
       });
     }
   });
