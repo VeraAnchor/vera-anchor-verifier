@@ -20,7 +20,18 @@ import {
 } from "../verification/sourceIntentV1.js";
 import { triangulateAuthorizedHcsV1 } from "./authorizedHcsV1.js";
 import {
+  resolveAuthorizedAnchorRequestV1,
+  type AuthorizedAnchorRequestV1Result,
+} from "../resolvers/coreAnchorRequestV1.js";
+import {
+  evaluateIngestPayloadAnchorV1,
+  type IngestLedgerDecryptV1Input,
+  type IngestPayloadAnchorV1Summary,
+} from "./ingestPayloadAnchorV1.js";
+import {
   compareEvidenceTriangulationV1,
+  isContradictionFindingV1,
+  isSourceFailureFindingV1,
   type TriangulationRelationshipPlanV1,
   type TriangulationRelationshipResultV1,
 } from "./compareV1.js";
@@ -34,8 +45,17 @@ export type AuthorizedIngestTriangulationV1Config = AuthorizedHcsObservationsV1C
 export type AuthorizedIngestTriangulationV1Input = Omit<IngestV1IntentInput, "receipt"> & Readonly<{
   /** The authenticated workflow never accepts caller-supplied receipt authority. */
   receipt?: never;
-  /** Caller-selected private Ingest receipt HCS message. Network comes only from verification intent. */
-  hcs_reference: AuthorizedIngestHcsReferenceV1;
+  /** The Core anchor request whose stored payload is the committed receipt. */
+  anchor_request: Readonly<{ id: string; proof_date: string }>;
+  /**
+   * The anchor event HCS message. Defaults to the transaction recorded on the anchor request.
+   * Network comes only from verification intent.
+   */
+  hcs_reference?: AuthorizedIngestHcsReferenceV1;
+  /** A receipt the caller holds (for example the one returned at ingest). Never authoritative. */
+  held_receipt?: unknown;
+  /** Local AES-256-GCM decryption of the Mirror-published message, for independent plaintext corroboration. */
+  ledger_decrypt?: IngestLedgerDecryptV1Input;
 }>;
 
 export type AuthorizedIngestReceiptV1Result = Readonly<{
@@ -53,6 +73,8 @@ export type AuthorizedIngestTriangulationV1Result = Readonly<{
     hedera_mirror: AuthorizedHcsObservationsV1Result["mirror_resolution"];
     ingest_receipt: AuthorizedIngestReceiptV1Result["status"];
   }>;
+  /** Core payload-anchor chain summary, including the claim boundary. */
+  payload_anchor: IngestPayloadAnchorV1Summary;
 }>;
 
 const LOCAL_OBSERVATION_ID = "ingest.local_commitments";
@@ -126,10 +148,10 @@ function receiptResult(
 }
 
 /**
- * Validate the exact plaintext contract HF stores through anchorPayload().
+ * Validate the exact receipt contract the Ingest producer stores as the payload of a Core anchor request.
  * The producer anchors the deterministic local IngestReceiptV1 before root
- * build/publish, so a null receipt hedera_network is valid here; Core/Hedera
- * message resolution supplies the independent network binding.
+ * build/publish, so a null receipt hedera_network is valid here; the authorized anchor
+ * request, which must match the requested network, supplies the network binding.
  */
 export function parseAuthorizedIngestReceiptV1(
   payload: unknown,
@@ -164,9 +186,15 @@ export function parseAuthorizedIngestReceiptV1(
   }
 }
 
+/**
+ * scopeNetwork is the network of the authorized anchor request that served the receipt. The resolver
+ * only returns a row whose hedera_network equals the requested network, so the observation is scoped
+ * to that network; a receipt anchored before publish embeds no network of its own.
+ */
 function sourceReportWithAuthorizedReceipt(
   report: VerificationReport,
   parsed: AuthorizedIngestReceiptV1Result,
+  scopeNetwork: "mainnet" | "testnet" | null,
 ): VerificationReport {
   if (parsed.status !== "resolved" || !parsed.receipt) return report;
   const receipt = parsed.receipt;
@@ -185,6 +213,7 @@ function sourceReportWithAuthorizedReceipt(
       : available("ingest.receipt.declared_network", receipt.hedera_network);
     return Object.freeze({
       ...entry,
+      ...(scopeNetwork !== null ? { subject: Object.freeze({ ...entry.subject, hedera_network: scopeNetwork }) } : {}),
       source: "authorized_service" as const,
       resolver_id: "core.authorized-hcs.v1",
       facts: Object.freeze([
@@ -224,15 +253,38 @@ function aggregate(
   hcs: EvidenceConsistency,
   ingest: EvidenceConsistency,
   parsed: AuthorizedIngestReceiptV1Result,
+  findings: readonly VerificationFinding[],
+  payloadAnchorComplete: boolean,
 ): EvidenceConsistency {
-  if (hcs === "conflict" || ingest === "conflict" || parsed.status === "invalid" || parsed.status === "conflict") {
+  if (hcs === "conflict" || ingest === "conflict" || parsed.status === "invalid" || parsed.status === "conflict" ||
+    findings.some(isContradictionFindingV1)) {
     return "conflict";
   }
-  if (hcs === "source_failed" || ingest === "source_failed") return "source_failed";
-  if (hcs !== "consistent" || ingest !== "consistent" || parsed.status !== "resolved") {
+  if (hcs === "source_failed" || ingest === "source_failed" || findings.some(isSourceFailureFindingV1)) return "source_failed";
+  if (hcs !== "consistent" || ingest !== "consistent" || parsed.status !== "resolved" || !payloadAnchorComplete) {
     return "incomplete";
   }
   return "consistent";
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+function checkedAnchorRequest(value: AuthorizedIngestTriangulationV1Input["anchor_request"]): Readonly<{ id: string; proof_date: string }> {
+  if (!value || typeof value.id !== "string" || !UUID.test(value.id) ||
+    typeof value.proof_date !== "string" || !YMD.test(value.proof_date)) {
+    throw new TypeError("Authorized Ingest triangulation requires anchor_request with lowercase UUID id and YYYY-MM-DD proof_date");
+  }
+  return Object.freeze({ id: value.id, proof_date: value.proof_date });
+}
+
+function notResolvedHcs(config: AuthorizedIngestTriangulationV1Config): AuthorizedHcsObservationsV1Result {
+  return Object.freeze({
+    core: Object.freeze({ status: "not_found" as const, reason_code: "INGEST_ANCHOR_MESSAGE_UNAVAILABLE", evidence: null }),
+    authorized_observation: null,
+    mirror: null,
+    mirror_resolution: config.mirror === false ? "not_requested" as const : "not_resolved" as const,
+  });
 }
 
 function checkedReference(reference: AuthorizedIngestHcsReferenceV1): AuthorizedIngestHcsReferenceV1 {
@@ -247,10 +299,11 @@ function checkedReference(reference: AuthorizedIngestHcsReferenceV1): Authorized
 }
 
 /**
- * Recompute Ingest v1 source evidence, retrieve the caller-authorized private
- * deterministic Ingest receipt, independently corroborate its exact HCS
- * ciphertext, and compare only commitments already established by the local
- * Ingest verifier. Raw decrypted payload is never copied into the report.
+ * Recompute Ingest v1 source evidence, read the committed receipt from the
+ * caller-authorized Core anchor request, verify the payload-anchor chain
+ * (payload_hash, anchor_hash, envelope v2, HCS message) and corroborate the
+ * message through Hedera Mirror. Raw receipts and plaintext are never copied
+ * into the report.
  */
 export async function triangulateAuthorizedIngestV1(
   config: AuthorizedIngestTriangulationV1Config,
@@ -266,11 +319,23 @@ export async function triangulateAuthorizedIngestV1(
   if (network !== "mainnet" && network !== "testnet") {
     throw new TypeError("Authorized Ingest triangulation requires an explicit Hedera network");
   }
-  const reference = checkedReference(input.hcs_reference);
-  const { hcs_reference: _reference, ...sourceInput } = input;
+  const anchorRef = checkedAnchorRequest(input.anchor_request);
+  const {
+    hcs_reference: _reference, anchor_request: _anchor, held_receipt: heldReceipt, ledger_decrypt: ledgerDecrypt,
+    ...sourceInput
+  } = input;
   void _reference;
+  void _anchor;
 
-  const resolution = await resolveAuthorizedHcsObservationsV1(config, {
+  const anchor: AuthorizedAnchorRequestV1Result = await resolveAuthorizedAnchorRequestV1(config.core,
+    { network, id: anchorRef.id, proof_date: anchorRef.proof_date });
+  const row = anchor.status === "resolved" ? anchor.anchor_request : null;
+  const reference: AuthorizedIngestHcsReferenceV1 | null = input.hcs_reference !== undefined
+    ? checkedReference(input.hcs_reference)
+    : row?.hcs_transaction_id ? Object.freeze({ transaction_id: row.hcs_transaction_id })
+      : row?.hcs_message_id ? Object.freeze({ message_id: row.hcs_message_id }) : null;
+
+  const resolution = reference === null ? notResolvedHcs(config) : await resolveAuthorizedHcsObservationsV1(config, {
     subject: input.intent.subject,
     request: Object.freeze({
       network,
@@ -279,15 +344,18 @@ export async function triangulateAuthorizedIngestV1(
       ...(reference.transaction_id !== undefined ? { transaction_id: reference.transaction_id } : {}),
     }),
   });
-  const payload = resolution.core.evidence?.payload_included === true
-    ? resolution.core.evidence.payload
-    : null;
-  const parsed = parseAuthorizedIngestReceiptV1(payload, network);
+  // The committed receipt is Core's stored anchor payload; the HCS message carries the anchor envelope.
+  const payload = row?.payload_json_present ? row.payload_json : null;
+  const profiled = parseAuthorizedIngestReceiptV1(payload, network);
+  // A committed receipt that cannot be parsed is a source failure, reported by the payload-anchor checks.
+  const parsed: AuthorizedIngestReceiptV1Result = profiled.status === "invalid"
+    ? receiptResult("unavailable", "AUTHORIZED_INGEST_RECEIPT_INVALID") : profiled;
   const verifiedSource = await verifyIngestV1WithIntent({
     ...(sourceInput as IngestV1IntentInput),
     ...(parsed.status === "resolved" ? { receipt: payload } : {}),
   });
-  const source = sourceReportWithAuthorizedReceipt(verifiedSource, parsed);
+  const source = sourceReportWithAuthorizedReceipt(verifiedSource, parsed,
+    row !== null && row.hedera_network === network ? row.hedera_network : null);
   const hcs = triangulateAuthorizedHcsV1({ source_report: source, resolution });
   const local = localObservation(hcs.report);
   const sourceWithLocal = Object.freeze({
@@ -314,18 +382,31 @@ export async function triangulateAuthorizedIngestV1(
     relationships: Object.freeze([relationship]),
   });
   const finding = profileFinding(parsed);
+  const anchored = await evaluateIngestPayloadAnchorV1({
+    subject: input.intent.subject,
+    network,
+    anchor,
+    committed_profile: profiled.status,
+    core_evidence: resolution.core.status === "resolved" ? resolution.core.evidence : null,
+    mirror: resolution.mirror,
+    ...(ledgerDecrypt !== undefined ? { ledger_decrypt: ledgerDecrypt } : {}),
+    ...(heldReceipt !== undefined ? { held_receipt: heldReceipt } : {}),
+  });
+  const findings = Object.freeze([...compared.report.findings, finding, ...anchored.findings]);
 
   return Object.freeze({
-    consistency: aggregate(hcs.consistency, compared.consistency, parsed),
+    consistency: aggregate(hcs.consistency, compared.consistency, parsed, findings, anchored.complete),
     relationships: Object.freeze([...hcs.relationships, ...compared.relationships]),
     report: Object.freeze({
       ...compared.report,
-      findings: Object.freeze([...compared.report.findings, finding]),
+      findings,
+      observations: Object.freeze([...compared.report.observations, ...anchored.observations]),
     }),
     resolution: Object.freeze({
       authorized_core: resolution.core.status,
       hedera_mirror: resolution.mirror_resolution,
       ingest_receipt: parsed.status,
     }),
+    payload_anchor: anchored.summary,
   });
 }

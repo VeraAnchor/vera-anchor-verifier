@@ -64,6 +64,17 @@ const MESSAGE_DIGEST = sha3_512Hex(MESSAGE);
 const TEST_TOKEN = "verifier-integration-test-token";
 const PRIVATE_ACTOR = "22222222-2222-4222-8222-222222222222";
 const DATASET_VERSION = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+// Ingest payload-anchor chain generated with Core's own functions (see the vector provenance).
+const CHAIN = JSON.parse(await readFile(
+  new URL("../unit/fixtures/ingest-payload-anchor-v1/chain.json", import.meta.url), "utf8")) as {
+  committed_receipt: Record<string, unknown>;
+  core_anchor_request: Record<string, unknown> & { id: string; proof_date: string; hcs_topic_id: string;
+    hcs_transaction_id: string; hcs_message_id: string };
+  envelope: Record<string, unknown>;
+  ledger_message: { message_utf8: string };
+};
+const CHAIN_MESSAGE = Buffer.from(CHAIN.ledger_message.message_utf8, "utf8");
+const CHAIN_CONSENSUS = "1766059200.000000002";
 
 async function fixtures(): Promise<Fixtures> {
   const [datasetVectors, ingestVectors, sourceMaterials] = await Promise.all([
@@ -159,7 +170,7 @@ function ingestInput(all: Fixtures, id: string): AuthorizedIngestTriangulationV1
       },
       expected: [],
     },
-    hcs_reference: { message_id: `${SEQUENCE}@${TOPIC}` },
+    anchor_request: { id: CHAIN.core_anchor_request.id, proof_date: CHAIN.core_anchor_request.proof_date },
   };
 }
 
@@ -170,19 +181,9 @@ function object(value: unknown, name: string): Record<string, unknown> {
   return structuredClone(value) as Record<string, unknown>;
 }
 
-function testnetIngestReceipt(entry: IngestCase): unknown {
-  const receipt = entry.anchored_receipts.find((candidate) => {
-    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return false;
-    const row = candidate as Record<string, unknown>;
-    return row.mode === "register_and_anchor" && row.hedera_network === "testnet";
-  });
-  if (!receipt) throw new Error(`Missing testnet anchored receipt: ${entry.case_id}`);
-  return structuredClone(receipt);
-}
-
-function conflictingIngestReceipt(entry: IngestCase, merkleRoot: string): unknown {
-  const original = object(testnetIngestReceipt(entry), "testnet anchored Ingest receipt");
-  const evidence = object(original.evidence, "testnet anchored Ingest receipt evidence");
+function conflictingIngestReceipt(merkleRoot: string): unknown {
+  const original = object(CHAIN.committed_receipt, "committed Ingest receipt");
+  const evidence = object(original.evidence, "committed Ingest receipt evidence");
   const { receipt_id: _receiptId, ...originalBody } = original;
   void _receiptId;
 
@@ -364,6 +365,48 @@ function authorizedTransport(
   };
 }
 
+/** Core's anchor request, Core's verify-decrypt of its envelope message, and Mirror; nothing else is simulated. */
+function ingestTransport(committedReceipt: unknown) {
+  const requests: Array<{ url: URL; init: RequestInit }> = [];
+  const row = CHAIN.core_anchor_request;
+  const topic = row.hcs_topic_id;
+  const mirrorTx = row.hcs_transaction_id.replace(/@(\d+)\./, "-$1-").replace(/\.(\d+)$/, "-$1");
+  const fetch_impl = vi.fn(async (raw: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+    const url = new URL(String(raw));
+    requests.push({ url, init });
+    if (url.host === "core.example.test" && url.pathname === `/v1/merkle/anchor/requests/${row.id}`) {
+      return Response.json({ ok: true, result: { ...row, payload_json: committedReceipt } });
+    }
+    if (url.host === "core.example.test" && url.pathname === "/v1/hcs/verify-decrypt") {
+      return Response.json({
+        ...coreResponse(CHAIN.envelope, "merkle_anchor_events"),
+        topic: { name: "merkle_anchor_events", topic_id: topic, key_version: null },
+        tx: { id: "authorized-integration-tx", message_id: row.hcs_message_id, transaction_id: row.hcs_transaction_id,
+          sequence_number: SEQUENCE, consensus_timestamp: CHAIN_CONSENSUS, status: "confirmed",
+          mirror_verified: false, mirror_verified_at: null },
+        message_binding: { schema_version: "vera.hcs-message-binding.v1", algorithm: "sha3-512",
+          message_sha3_512: sha3_512Hex(CHAIN_MESSAGE), message_bytes: CHAIN_MESSAGE.length },
+      });
+    }
+    if (url.host === "mirror.example.test" && url.pathname === `/api/v1/topics/${topic}/messages/${SEQUENCE}`) {
+      return Response.json({ topic_id: topic, sequence_number: SEQUENCE, consensus_timestamp: CHAIN_CONSENSUS,
+        message: CHAIN_MESSAGE.toString("base64") });
+    }
+    if (url.host === "mirror.example.test" && url.pathname === `/api/v1/transactions/${mirrorTx}`) {
+      return Response.json({ transactions: [{ transaction_id: mirrorTx, result: "SUCCESS",
+        consensus_timestamp: CHAIN_CONSENSUS }] });
+    }
+    throw new Error(`Unexpected authenticated integration endpoint: ${url.toString()}`);
+  });
+  return {
+    requests,
+    config: {
+      core: { base_url: CORE, auth_provider: createStaticBearerAuthProviderV1(TEST_TOKEN), fetch_impl: fetch_impl as typeof fetch },
+      mirror: { base_urls: { testnet: MIRROR }, fetch_impl: fetch_impl as typeof fetch },
+    },
+  };
+}
+
 function authorization(init: RequestInit): string | null {
   return new Headers(init.headers).get("authorization");
 }
@@ -417,9 +460,9 @@ describe("Authenticated private workflow integration", () => {
     const all = await fixtures();
     const sample = ingestCase(all, "json-v1");
     const key = (sample.bundle as { identity: { object_key: string } }).identity.object_key;
-    const receipt = testnetIngestReceipt(sample);
+    const receipt = CHAIN.committed_receipt;
     expect(verifyIngestV1Receipt(receipt).ok).toBe(true);
-    const transport = authorizedTransport(receipt, "merkle_anchor");
+    const transport = ingestTransport(receipt);
 
     const result = await triangulateAuthorizedIngestWithPolicyV1(
       transport.config,
@@ -434,6 +477,17 @@ describe("Authenticated private workflow integration", () => {
     expect(result.report.core.findings.find((finding) =>
       finding.check_id === "triangulation.authorized_ingest.receipt_profile")?.outcome).toBe("pass");
     expect(validatePortableVerificationReportV1(result.report).status).toBe("valid");
+    for (const check of ["payload_hash", "payload_bytes", "anchor_hash", "envelope", "ledger_metadata"]) {
+      expect(result.report.core.findings.find((finding) =>
+        finding.check_id === `triangulation.ingest_payload_anchor.${check}`)?.outcome).toBe("pass");
+    }
+    expect(result.report.context).toMatchObject({ payload_anchor: { ledger_basis: "core_attested" } });
+    const coreRequests = transport.requests.filter((request) => request.url.host === "core.example.test");
+    expect(coreRequests.map((request) => [request.init.method, request.url.pathname])).toEqual([
+      ["GET", `/v1/merkle/anchor/requests/${CHAIN.core_anchor_request.id}`],
+      ["POST", "/v1/hcs/verify-decrypt"],
+    ]);
+    expect(coreRequests.every((request) => authorization(request.init) === `Bearer ${TEST_TOKEN}`)).toBe(true);
     expect(JSON.stringify(result.report)).not.toContain("evidence_pointer");
   });
 
@@ -509,9 +563,9 @@ describe("Authenticated private workflow integration", () => {
     const all = await fixtures();
     const sample = ingestCase(all, "json-v1");
     const key = (sample.bundle as { identity: { object_key: string } }).identity.object_key;
-    const receipt = conflictingIngestReceipt(sample, "0".repeat(128));
+    const receipt = conflictingIngestReceipt("0".repeat(128));
     expect(verifyIngestV1Receipt(receipt).ok).toBe(true);
-    const transport = authorizedTransport(receipt, "merkle_anchor");
+    const transport = ingestTransport(receipt);
 
     const result = await triangulateAuthorizedIngestWithPolicyV1(
       transport.config,
@@ -524,6 +578,9 @@ describe("Authenticated private workflow integration", () => {
       finding.check_id === "triangulation.provided_authorized.merkle_root")?.outcome).toBe("fail");
     expect(result.report.core.findings.find((finding) =>
       finding.check_id === "triangulation.authorized_hedera.message_sha3_512")?.outcome).toBe("pass");
+    // Core's stored receipt is not the one it anchored.
+    expect(result.report.core.findings.find((finding) =>
+      finding.check_id === "triangulation.ingest_payload_anchor.payload_hash")?.outcome).toBe("fail");
     expect(validatePortableVerificationReportV1(result.report).status).toBe("valid");
   });
 });

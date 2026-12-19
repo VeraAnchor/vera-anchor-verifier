@@ -3,6 +3,10 @@ import { sha3_512Hex } from "../crypto/sha3.js";
 import { domainTextBytes, utf8Length } from "../internal/bytesV1.js";
 import { canonicalizeVerificationCoreV1, computeVerificationCoreDigestV1 } from "./coreV1.js";
 import { PORTABLE_VERIFICATION_REPORT_SCHEMA_VERSION } from "./portableV1.js";
+import {
+  checkIngestPayloadAnchorContextV1,
+  hasIngestPayloadAnchorFindingsV1,
+} from "./ingestPayloadAnchorContextV1.js";
 
 const DOMAIN = "va:portable-verification-report:v1";
 const MAX_BYTES = 1024 * 1024;
@@ -457,7 +461,10 @@ function context(kind: string, value: Json | undefined, report: VerificationRepo
     if (!accepted.includes(state)) throw new TypeError("Inconsistent authorized Dataset aggregate");
     aggregate = { recorded: state, current: accepted[0] as string };
   } else if (kind === "authorized_ingest_triangulation") {
-    shape(value, "authorized Ingest triangulation context", ["consistency", "relationships", "resolution"]);
+    const anchoredReport = hasIngestPayloadAnchorFindingsV1(report.findings);
+    shape(value, "authorized Ingest triangulation context", anchoredReport
+      ? ["consistency", "relationships", "resolution", "payload_anchor"] : ["consistency", "relationships", "resolution"]);
+    const anchored = anchoredReport ? checkIngestPayloadAnchorContextV1(row.payload_anchor, report.findings) : null;
     if (report.intent.subject.kind !== "ingest" ||
         (report.intent.subject.hedera_network !== "mainnet" && report.intent.subject.hedera_network !== "testnet")) {
       throw new TypeError("Invalid authorized Ingest triangulation subject");
@@ -483,7 +490,8 @@ function context(kind: string, value: Json | undefined, report: VerificationRepo
     const resolutionConflict = mirrorStatus === "conflict" ||
       receiptStatus === "invalid" || receiptStatus === "conflict";
     const complete = coreStatus === "resolved" && mirrorStatus === "resolved" && receiptStatus === "resolved" &&
-      rels.every((entry) => object(entry, "relationship").status === "consistent");
+      rels.every((entry) => object(entry, "relationship").status === "consistent") &&
+      (anchored === null || anchored.complete);
     // Releases before 0.4.0 could not build an Ingest report for a source failure.
     const accepted = authorizedAggregates(report, relationshipConflict || resolutionConflict, complete, false);
     if (!accepted.includes(state)) throw new TypeError("Inconsistent authorized Ingest aggregate");

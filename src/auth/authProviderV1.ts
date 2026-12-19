@@ -4,12 +4,23 @@ const MAX_AUTHORIZATION_BYTES = 8 * 1024;
 const MAX_STATIC_TOKEN_BYTES = 4 * 1024;
 const AUTHORIZATION = /^[A-Za-z][A-Za-z0-9+.-]* [\x21-\x7e]+$/;
 
-export type CoreAuthorizationRequestV1 = Readonly<{
-  origin: string;
-  path: "/v1/hcs/verify-decrypt";
-  method: "POST";
-  network: HederaNetwork;
-}>;
+/**
+ * One explicitly scoped Core request: the HCS evidence read (POST /v1/hcs/verify-decrypt) or
+ * the read of one Merkle anchor request (GET /v1/merkle/anchor/requests/<uuid>).
+ */
+export type CoreAuthorizationRequestV1 =
+  | Readonly<{
+      origin: string;
+      path: "/v1/hcs/verify-decrypt";
+      method: "POST";
+      network: HederaNetwork;
+    }>
+  | Readonly<{
+      origin: string;
+      path: `/v1/merkle/anchor/requests/${string}`;
+      method: "GET";
+      network: HederaNetwork;
+    }>;
 
 export type CoreAuthorizationMaterialV1 = Readonly<{
   authorization: string;

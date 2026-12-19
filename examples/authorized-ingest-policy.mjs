@@ -5,7 +5,7 @@ import {
   triangulateAuthorizedIngestWithPolicyV1,
 } from "@veraanchor/verifier";
 
-const [bundlePath, materialPath, intentPath, policyPath, messageId] =
+const [bundlePath, materialPath, intentPath, policyPath, anchorRequestId, proofDate] =
   process.argv.slice(2);
 
 const coreUrl = process.env.VERA_ANCHOR_CORE_URL;
@@ -16,14 +16,15 @@ if (
   !materialPath ||
   !intentPath ||
   !policyPath ||
-  !messageId ||
+  !anchorRequestId ||
+  !proofDate ||
   !coreUrl ||
   !apiKey
 ) {
   console.error(
     "Usage: VERA_ANCHOR_CORE_URL=<url> VERA_ANCHOR_API_KEY=<key> " +
       "node examples/authorized-ingest-policy.mjs " +
-      "<bundle.json> <material.json> <intent.json> <policy.json> <message-id>",
+      "<bundle.json> <material.json> <intent.json> <policy.json> <anchor-request-id> <proof-date YYYY-MM-DD>",
   );
   process.exit(64);
 }
@@ -63,8 +64,11 @@ const result = await triangulateAuthorizedIngestWithPolicyV1(
     bundle,
     material,
     intent,
-    hcs_reference: {
-      message_id: messageId,
+    // Core's anchor request for the receipt: its stored payload is the committed receipt, and its
+    // HCS message (the anchor envelope) is located from the request.
+    anchor_request: {
+      id: anchorRequestId,
+      proof_date: proofDate,
     },
   },
   policy,
