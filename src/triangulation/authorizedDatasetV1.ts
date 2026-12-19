@@ -134,6 +134,7 @@ function aggregate(
   if (hcs === "conflict" || dataset === "conflict" || parsed.status === "invalid" || parsed.status === "conflict") {
     return "conflict";
   }
+  if (hcs === "source_failed" || dataset === "source_failed") return "source_failed";
   if (hcs !== "consistent" || dataset !== "consistent" || parsed.status !== "resolved") {
     return "incomplete";
   }

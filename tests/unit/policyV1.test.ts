@@ -75,12 +75,32 @@ describe("verification policy and report authority", () => {
       authority: "unauthenticated_report", reason_codes: ["POLICY_REPORT_NOT_AUTHENTICATED"] });
   });
 
-  it("denies a verified-finding contradiction even in an unrequired check", () => {
+  it("denies a failed source finding in an unrequired check without a conflict code", () => {
     const x = source();
     const bad = { ...x, findings: [...x.findings, { check_id: "dataset.receipt_binding", outcome: "fail" as const,
       reason_code: "MISMATCH", observation_ids: ["dataset.source"] }] };
     const doc = createPortableVerificationReportV1({ kind: "verification", result: bad });
-    expect(assessPortableVerificationPolicyV1(doc, policy()).decision).toBe("deny");
+    const decision = assessPortableVerificationPolicyV1(doc, policy());
+    expect(decision.decision).toBe("deny");
+    expect(decision.reason_codes).toContain("POLICY_SOURCE_VERIFICATION_FAILED");
+    expect(decision.reason_codes).not.toContain("POLICY_VERIFICATION_CONFLICT");
+  });
+
+  it("reports a failed triangulation finding as a conflict, and both codes when both kinds fail", () => {
+    const x = source();
+    const contradiction = { check_id: "triangulation.carried", outcome: "fail" as const,
+      reason_code: "MISMATCH", observation_ids: ["dataset.source"] };
+    const sourceFailure = { check_id: "dataset.receipt_binding", outcome: "fail" as const,
+      reason_code: "MISMATCH", observation_ids: ["dataset.source"] };
+    const only = assessPortableVerificationPolicyV1(createPortableVerificationReportV1({ kind: "verification",
+      result: { ...x, findings: [...x.findings, contradiction] } }), policy());
+    expect(only.decision).toBe("deny");
+    expect(only.reason_codes).toContain("POLICY_VERIFICATION_CONFLICT");
+    expect(only.reason_codes).not.toContain("POLICY_SOURCE_VERIFICATION_FAILED");
+    const both = assessPortableVerificationPolicyV1(createPortableVerificationReportV1({ kind: "verification",
+      result: { ...x, findings: [...x.findings, contradiction, sourceFailure] } }), policy());
+    expect(both.reason_codes).toEqual(expect.arrayContaining(["POLICY_VERIFICATION_CONFLICT",
+      "POLICY_SOURCE_VERIFICATION_FAILED"]));
   });
 
   it("fails closed on subject, network and report-kind substitution", () => {
@@ -354,10 +374,10 @@ describe("independent HCS standards policy boundary", () => {
     expect(verifyExecutionWithIndependentStandardsV1).not.toHaveBeenCalled();
   });
 
-  it("retains Mirror-only assurance without exposing DID or consensus authentication claims", async () => {
+  const standardsResult = (extra: ExecutionV1Report["findings"] = []) => {
     const base = execution();
-    vi.mocked(verifyExecutionWithIndependentStandardsV1).mockResolvedValueOnce({
-      ...base, findings: [...base.findings,
+    return {
+      ...base, findings: [...base.findings.filter((f) => !extra.some((e) => e.check_id === f.check_id)), ...extra,
         { check_id: "standards.reference.0", outcome: "pass", reason_code: null,
           observation_ids: ["standards.mirror.0"] },
         { check_id: "standards.references_resolved", outcome: "pass", reason_code: null,
@@ -372,7 +392,11 @@ describe("independent HCS standards policy boundary", () => {
           current_topic_or_account_memo_observed: true, content_sha256: "a".repeat(64),
           assurance: "mirror_corroborated" }],
       },
-    });
+    } as Awaited<ReturnType<typeof verifyExecutionWithIndependentStandardsV1>>;
+  };
+
+  it("retains Mirror-only assurance without exposing DID or consensus authentication claims", async () => {
+    vi.mocked(verifyExecutionWithIndependentStandardsV1).mockResolvedValueOnce(standardsResult());
     const output = await verifyExecutionStandardsWithPolicyV1(config, sample, options, policy);
     expect(verifyExecutionWithIndependentStandardsV1).toHaveBeenCalledWith(config, sample, options);
     expect(output.report.kind).toBe("independent_standards");
@@ -381,5 +405,14 @@ describe("independent HCS standards policy boundary", () => {
     expect(JSON.stringify(output.report)).not.toContain("did_controller_authentication");
     expect(JSON.stringify(output.report)).not.toContain("hedera_consensus_authentication");
     expect(assessPortableVerificationPolicyV1(output.report, policy).decision).toBe("review");
+  });
+
+  it("treats a failed locally recomputed reference summary as a source failure, not a conflict", async () => {
+    vi.mocked(verifyExecutionWithIndependentStandardsV1).mockResolvedValueOnce(standardsResult([
+      { check_id: "standards.reference_summary", outcome: "fail", reason_code: "MISMATCH", observation_ids: [] }]));
+    const output = await verifyExecutionStandardsWithPolicyV1(config, sample, options, policy);
+    expect(output.policy.decision).toBe("deny");
+    expect(output.policy.reason_codes).toContain("POLICY_SOURCE_VERIFICATION_FAILED");
+    expect(output.policy.reason_codes).not.toContain("POLICY_VERIFICATION_CONFLICT");
   });
 });

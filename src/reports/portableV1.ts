@@ -8,7 +8,11 @@ import type { PublicTriangulationV1Result } from "../triangulation/publicV1.js";
 import type { PublicExecutionTriangulationV1Result } from "../triangulation/executionPublicV1.js";
 import type { AuthorizedDatasetTriangulationV1Result } from "../triangulation/authorizedDatasetV1.js";
 import type { AuthorizedIngestTriangulationV1Result } from "../triangulation/authorizedIngestV1.js";
-import type { TriangulationRelationshipResultV1 } from "../triangulation/compareV1.js";
+import {
+  isContradictionFindingV1,
+  isSourceFailureFindingV1,
+  type TriangulationRelationshipResultV1,
+} from "../triangulation/compareV1.js";
 
 export const PORTABLE_VERIFICATION_REPORT_SCHEMA_VERSION = "va.portable-verification-report.v1";
 const DOMAIN = "va:portable-verification-report:v1";
@@ -199,11 +203,49 @@ function relationshipContext(
   return json(relationships);
 }
 
-function consistency(value: unknown): "consistent" | "conflict" | "incomplete" {
-  if (value !== "consistent" && value !== "conflict" && value !== "incomplete") {
+function consistency(value: unknown): "consistent" | "conflict" | "source_failed" | "incomplete" {
+  if (value !== "consistent" && value !== "conflict" && value !== "source_failed" && value !== "incomplete") {
     throw new TypeError("Invalid triangulation consistency");
   }
   return value;
+}
+
+/** source_failed requires a failed source check and no contradiction anywhere in the report. */
+function requireSourceFailure(
+  report: VerificationReport,
+  relationships: readonly TriangulationRelationshipResultV1[],
+): void {
+  if (relationships.some((entry) => entry.status === "conflict") ||
+      report.findings.some(isContradictionFindingV1) ||
+      !report.findings.some(isSourceFailureFindingV1)) {
+    throw new TypeError("Inconsistent source failure aggregate");
+  }
+}
+
+/** A required source check is present but explicitly not established (not pass, not fail). */
+function sourceNotEstablished(report: VerificationReport): boolean {
+  const kind = report.intent.subject.kind;
+  return [`${kind}.source_binding`, `${kind}.bundle_consistency`, "intent.subject"].some((id) => {
+    const outcome = report.findings.find((entry) => entry.check_id === id)?.outcome;
+    return outcome !== undefined && outcome !== "pass" && outcome !== "fail";
+  });
+}
+
+/**
+ * Accepted aggregates: contradiction outranks a source failure, which outranks
+ * unavailable evidence. When every observation agrees but a required source
+ * check is present and not established, incomplete is also accepted; consistent
+ * keeps its earlier acceptance.
+ */
+function authorizedAggregates(
+  report: VerificationReport,
+  contradiction: boolean,
+  complete: boolean,
+): readonly string[] {
+  if (contradiction || report.findings.some(isContradictionFindingV1)) return ["conflict"];
+  if (report.findings.some(isSourceFailureFindingV1)) return ["source_failed"];
+  if (!complete) return ["incomplete"];
+  return sourceNotEstablished(report) ? ["consistent", "incomplete"] : ["consistent"];
 }
 
 function context(input: PortableVerificationReportV1Input): { report: VerificationReport; context: JsonObject } {
@@ -231,6 +273,7 @@ function context(input: PortableVerificationReportV1Input): { report: Verificati
         result.relationships.some((r) => r.status !== "consistent"))) {
       throw new TypeError("Incomplete triangulation cannot be consistent");
     }
+    if (state === "source_failed") requireSourceFailure(result.report, result.relationships);
     return { report: result.report, context: {
       consistency: state,
       relationships: relationshipContext(result.report, result.relationships, PUBLIC_RELATIONSHIPS),
@@ -266,15 +309,11 @@ function context(input: PortableVerificationReportV1Input): { report: Verificati
     const relationshipConflict = result.relationships.some((entry) => entry.status === "conflict");
     const resolutionConflict = resolution.hedera_mirror === "conflict" ||
       resolution.dataset_registry_event === "invalid" || resolution.dataset_registry_event === "conflict";
-    // Matches compareEvidenceTriangulationV1: any failed finding, including a
-    // failed source check, makes the aggregate a conflict.
-    const findingFailure = result.report.findings.some((entry) => entry.outcome === "fail");
     const complete = resolution.authorized_core === "resolved" &&
       resolution.hedera_mirror === "resolved" && resolution.dataset_registry_event === "resolved" &&
       result.relationships.every((entry) => entry.status === "consistent");
-    const expectedState = relationshipConflict || resolutionConflict || findingFailure ? "conflict" :
-      complete ? "consistent" : "incomplete";
-    if (state !== expectedState) throw new TypeError("Inconsistent authorized Dataset aggregate");
+    const accepted = authorizedAggregates(result.report, relationshipConflict || resolutionConflict, complete);
+    if (!accepted.includes(state)) throw new TypeError("Inconsistent authorized Dataset aggregate");
     return { report: result.report, context: {
       consistency: state,
       relationships,
@@ -313,8 +352,8 @@ function context(input: PortableVerificationReportV1Input): { report: Verificati
     const complete = resolution.authorized_core === "resolved" &&
       resolution.hedera_mirror === "resolved" && resolution.ingest_receipt === "resolved" &&
       result.relationships.every((entry) => entry.status === "consistent");
-    const expectedState = relationshipConflict || resolutionConflict ? "conflict" : complete ? "consistent" : "incomplete";
-    if (state !== expectedState) throw new TypeError("Inconsistent authorized Ingest aggregate");
+    const accepted = authorizedAggregates(result.report, relationshipConflict || resolutionConflict, complete);
+    if (!accepted.includes(state)) throw new TypeError("Inconsistent authorized Ingest aggregate");
     return { report: result.report, context: {
       consistency: state,
       relationships,
@@ -361,6 +400,11 @@ function context(input: PortableVerificationReportV1Input): { report: Verificati
   if (state === "consistent" && (!result.comparison.relationships.length ||
       result.comparison.relationships.some((r) => r.status !== "consistent"))) {
     throw new TypeError("Incomplete execution triangulation cannot be consistent");
+  }
+  if (state === "source_failed") requireSourceFailure(report, result.comparison.relationships);
+  // A Mirror conflict is a contradiction, so the aggregate must be conflict.
+  if (result.mirror.status === "conflict" && state !== "conflict") {
+    throw new TypeError("Inconsistent execution triangulation aggregate");
   }
   return { report, context: {
     verification_scope: checkedExecutionScope(source),

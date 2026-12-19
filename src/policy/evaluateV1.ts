@@ -162,38 +162,51 @@ function assurance(report: PortableVerificationReportV1, requirement: Verificati
 
 /** Public-source acquisition is an additional requirement of a public workflow.
  * Offline recomputation alone cannot complete the requested triangulation. */
-function publicEvidence(report: PortableVerificationReportV1): Requirement | null {
+/** A contradiction and a source failure both fail; only a contradiction is reported as a conflict. */
+function evidenceOutcome(key: string, prefix: string, contradiction: boolean, sourceFailed: boolean,
+  complete: boolean): Requirement {
+  return outcome(key, contradiction || sourceFailed ? "fail" : complete ? "pass" : "unresolved",
+    contradiction ? `${prefix}_CONFLICT` : sourceFailed ? `${prefix}_SOURCE_FAILED` :
+      complete ? null : `${prefix}_INCOMPLETE`);
+}
+
+/** `aggregate` is the label the current rules derive (validation `aggregate_interpretation.current`). */
+function publicEvidence(report: PortableVerificationReportV1, aggregate: string | undefined): Requirement | null {
   if (report.kind === "public_triangulation") {
     const ctx = report.context as Row;
     const resolution = ctx.resolution as Row;
     const rels = ctx.relationships as { id: string; status: string }[];
     const statuses = [resolution.public_record, resolution.publication_disclosure, resolution.hedera_mirror];
-    const conflicting = ctx.consistency === "conflict" || statuses.some((status) => status === "conflict" || status === "invalid");
-    const complete = ctx.consistency === "consistent" && statuses.every((status) => status === "resolved") &&
+    const contradiction = aggregate === "conflict" ||
+      statuses.some((status) => status === "conflict" || status === "invalid");
+    const complete = aggregate === "consistent" && statuses.every((status) => status === "resolved") &&
       ["provided_public_record", "public_record_hedera"].every((id) =>
         rels.some((rel) => rel.id === id && rel.status === "consistent"));
-    return outcome("verification.public_evidence", conflicting ? "fail" : complete ? "pass" : "unresolved",
-      conflicting ? "POLICY_PUBLIC_EVIDENCE_CONFLICT" : complete ? null : "POLICY_PUBLIC_EVIDENCE_INCOMPLETE");
+    return evidenceOutcome("verification.public_evidence", "POLICY_PUBLIC_EVIDENCE", contradiction,
+      aggregate === "source_failed", complete);
   }
   if (report.kind === "execution_triangulation") {
     const ctx = report.context as Row;
     const acquisition = ctx.public_execution as Row;
     const tri = ctx.triangulation as Row | undefined;
     const rels = tri?.relationships as { id: string; status: string }[] | undefined;
-    const conflicting = acquisition.status === "conflict" || acquisition.status === "invalid" ||
-      tri?.consistency === "conflict";
+    // With a comparison present, the public status is derived from Mirror and the
+    // comparison; earlier releases set it to conflict for a source failure too.
+    const contradiction = acquisition.status === "invalid" || (tri === undefined
+      ? acquisition.status === "conflict"
+      : acquisition.mirror_status === "conflict" || aggregate === "conflict");
     const complete = acquisition.status === "resolved" && acquisition.public_record_acquisition === "resolved" &&
-      acquisition.mirror_status === "resolved" && tri?.consistency === "consistent" &&
+      acquisition.mirror_status === "resolved" && tri !== undefined && aggregate === "consistent" &&
       rels?.some((rel) => (rel.id === "provided_hedera" || rel.id === "public_record_hedera") &&
         rel.status === "consistent") === true;
-    return outcome("verification.public_evidence", conflicting ? "fail" : complete ? "pass" : "unresolved",
-      conflicting ? "POLICY_PUBLIC_EVIDENCE_CONFLICT" : complete ? null : "POLICY_PUBLIC_EVIDENCE_INCOMPLETE");
+    return evidenceOutcome("verification.public_evidence", "POLICY_PUBLIC_EVIDENCE", contradiction,
+      tri !== undefined && aggregate === "source_failed", complete);
   }
   return null;
 }
 
 /** Authorized acquisition must complete private profile binding and independent HCS corroboration. */
-function authorizedEvidence(report: PortableVerificationReportV1): Requirement | null {
+function authorizedEvidence(report: PortableVerificationReportV1, aggregate: string | undefined): Requirement | null {
   if (report.kind !== "authorized_dataset_triangulation" &&
       report.kind !== "authorized_ingest_triangulation") return null;
   const ctx = report.context as Row;
@@ -202,17 +215,17 @@ function authorizedEvidence(report: PortableVerificationReportV1): Requirement |
   const profileStatus = report.kind === "authorized_dataset_triangulation"
     ? resolution.dataset_registry_event
     : resolution.ingest_receipt;
-  const conflicting = ctx.consistency === "conflict" ||
+  const contradiction = aggregate === "conflict" ||
     resolution.authorized_core === "invalid" ||
     resolution.hedera_mirror === "invalid" || resolution.hedera_mirror === "conflict" ||
     profileStatus === "invalid" || profileStatus === "conflict";
-  const complete = ctx.consistency === "consistent" &&
+  const complete = aggregate === "consistent" &&
     resolution.authorized_core === "resolved" && resolution.hedera_mirror === "resolved" &&
     profileStatus === "resolved" &&
     ["provided_authorized", "authorized_hedera"].every((id) =>
       rels.some((rel) => rel.id === id && rel.status === "consistent"));
-  return outcome("verification.authorized_evidence", conflicting ? "fail" : complete ? "pass" : "unresolved",
-    conflicting ? "POLICY_AUTHORIZED_EVIDENCE_CONFLICT" : complete ? null : "POLICY_AUTHORIZED_EVIDENCE_INCOMPLETE");
+  return evidenceOutcome("verification.authorized_evidence", "POLICY_AUTHORIZED_EVIDENCE", contradiction,
+    aggregate === "source_failed", complete);
 }
 
 function decide(reportValue: unknown, value: VerificationPolicyV1,
@@ -248,9 +261,10 @@ function decide(reportValue: unknown, value: VerificationPolicyV1,
       f?.outcome === "pass" ? null : f?.outcome === "fail" ? "POLICY_REQUIRED_CHECK_FAILED" : "POLICY_REQUIRED_CHECK_UNRESOLVED"));
   }
   for (const check of policy.required_assurance ?? []) req.push(assurance(report, check));
-  const publicRequirement = publicEvidence(report);
+  const aggregate = validity.aggregate_interpretation?.current;
+  const publicRequirement = publicEvidence(report, aggregate);
   if (publicRequirement) req.push(publicRequirement);
-  const authorizedRequirement = authorizedEvidence(report);
+  const authorizedRequirement = authorizedEvidence(report, aggregate);
   if (authorizedRequirement) req.push(authorizedRequirement);
   // An SDK invocation alone is not substantive proof. At least one *required*
   // successful check must cite material recomputed by the verifier itself.
@@ -263,9 +277,20 @@ function decide(reportValue: unknown, value: VerificationPolicyV1,
     });
     if (!locallySupported) req.push(outcome("verification.local_support", "unresolved", "POLICY_LOCAL_VERIFICATION_NOT_ESTABLISHED"));
   }
-  // A conflicting finding is never ignored merely because it wasn't named in policy.
-  if (report.core.findings.some((f) => f.outcome === "fail")) {
+  // A failed finding is never ignored merely because it wasn't named in policy.
+  // Contradictions between independent observations (triangulation.*, or an
+  // independently resolved standards reference) are conflicts; any other failed
+  // finding, including the locally recomputed standards.reference_summary, is a
+  // local source-verification failure.
+  const contradictionCheck = (id: string) => id.startsWith("triangulation.") ||
+    (report.kind === "independent_standards" &&
+      (id.startsWith("standards.reference.") || id === "standards.references_resolved"));
+  const failedFindings = report.core.findings.filter((f) => f.outcome === "fail");
+  if (failedFindings.some((f) => contradictionCheck(f.check_id))) {
     req.push(outcome("verification.conflict", "fail", "POLICY_VERIFICATION_CONFLICT"));
+  }
+  if (failedFindings.some((f) => !contradictionCheck(f.check_id))) {
+    req.push(outcome("verification.source", "fail", "POLICY_SOURCE_VERIFICATION_FAILED"));
   }
   const failed = req.some((entry) => entry.outcome === "fail");
   const unresolved = req.some((entry) => entry.outcome === "unresolved");
