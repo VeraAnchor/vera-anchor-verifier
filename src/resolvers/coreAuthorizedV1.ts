@@ -94,7 +94,8 @@ function utf8Bytes(value: string): number {
   return new TextEncoder().encode(value).byteLength;
 }
 
-function coreOrigin(value: string): string {
+/** @internal Shared by the Core resolvers. */
+export function coreOrigin(value: string): string {
   let url: URL;
   try {
     url = new URL(value);
@@ -109,7 +110,8 @@ function coreOrigin(value: string): string {
   return url.origin;
 }
 
-function bounds(config: CoreAuthorizedV1Config): { timeout: number; budget: number } {
+/** @internal Shared by the Core resolvers. */
+export function bounds(config: CoreAuthorizedV1Config): { timeout: number; budget: number } {
   const timeout = config.timeout_ms ?? DEFAULT_TIMEOUT_MS;
   const budget = config.max_response_bytes ?? DEFAULT_RESPONSE_BYTES;
   if (!Number.isSafeInteger(timeout) || timeout < 250 || timeout > 60_000 ||
@@ -270,7 +272,8 @@ function validateSuccess(
   });
 }
 
-async function readJsonBounded(response: Response, budget: number): Promise<unknown> {
+/** @internal Shared by the Core resolvers. Throws an error carrying a reason `code`. */
+export async function readJsonBounded(response: Response, budget: number): Promise<unknown> {
   const contentType = String(response.headers.get("content-type") ?? "").toLowerCase();
   if (!contentType.includes("application/json")) {
     throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_INVALID");
@@ -319,7 +322,8 @@ function failure(status: AuthorizedHcsEvidenceV1Result["status"], reason: string
   return Object.freeze({ status, reason_code: reason, evidence: null });
 }
 
-function httpFailure(status: number): AuthorizedHcsEvidenceV1Result {
+/** @internal Shared by the Core resolvers. */
+export function httpFailure(status: number): AuthorizedHcsEvidenceV1Result {
   if (status === 401) return failure("unauthorized", "CORE_AUTH_REQUIRED");
   if (status === 403) return failure("forbidden", "CORE_AUTH_FORBIDDEN");
   if (status === 404) return failure("not_found", "CORE_AUTHORIZED_EVIDENCE_NOT_FOUND");

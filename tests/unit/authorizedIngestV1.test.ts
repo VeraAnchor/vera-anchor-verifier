@@ -4,11 +4,14 @@ import type { IngestV1ReceiptComputed } from "../../src/profiles/ingest/v1.js";
 import type { AuthorizedHcsObservationsV1Result } from "../../src/resolvers/authorizedObservationV1.js";
 import { verifyIngestV1Receipt } from "../../src/profiles/ingest/v1.js";
 import { resolveAuthorizedHcsObservationsV1 } from "../../src/resolvers/authorizedObservationV1.js";
+import { resolveAuthorizedAnchorRequestV1 } from "../../src/resolvers/coreAnchorRequestV1.js";
+import { evaluateIngestPayloadAnchorV1 } from "../../src/triangulation/ingestPayloadAnchorV1.js";
 import { verifyIngestV1WithIntent } from "../../src/verification/sourceIntentV1.js";
 import {
   parseAuthorizedIngestReceiptV1,
   triangulateAuthorizedIngestV1,
 } from "../../src/triangulation/authorizedIngestV1.js";
+import { ANCHOR_REQUEST_REF, neutralPayloadAnchorV1, resolvedAnchorRequestV1 } from "./fixtures/payloadAnchorStubV1.js";
 
 vi.mock("../../src/profiles/ingest/v1.js", async (original) => {
   const actual = await original<typeof import("../../src/profiles/ingest/v1.js")>();
@@ -20,6 +23,15 @@ vi.mock("../../src/resolvers/authorizedObservationV1.js", () => ({
 vi.mock("../../src/verification/sourceIntentV1.js", () => ({
   verifyIngestV1WithIntent: vi.fn(),
 }));
+// The committed receipt is Core's stored anchor payload; the payload-anchor checks are covered by
+// the decision-matrix suite, so this suite stubs them with a neutral complete result.
+vi.mock("../../src/resolvers/coreAnchorRequestV1.js", () => ({
+  resolveAuthorizedAnchorRequestV1: vi.fn(),
+}));
+vi.mock("../../src/triangulation/ingestPayloadAnchorV1.js", async (original) => {
+  const actual = await original<typeof import("../../src/triangulation/ingestPayloadAnchorV1.js")>();
+  return { ...actual, evaluateIngestPayloadAnchorV1: vi.fn() };
+});
 
 const NETWORK = "testnet" as const;
 const SUBJECT = Object.freeze({ kind: "ingest" as const, id: "research.ingest", hedera_network: NETWORK });
@@ -154,12 +166,15 @@ function input() {
     intent: { subject: SUBJECT, expected: [] },
     bundle: {},
     material: { kind: "json" as const, value: {} },
+    anchor_request: ANCHOR_REQUEST_REF,
     hcs_reference: { message_id: "7@0.0.12345" },
   };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(resolveAuthorizedAnchorRequestV1).mockResolvedValue(resolvedAnchorRequestV1(rawReceipt));
+  vi.mocked(evaluateIngestPayloadAnchorV1).mockResolvedValue(neutralPayloadAnchorV1());
 });
 
 describe("authenticated Ingest triangulation", () => {

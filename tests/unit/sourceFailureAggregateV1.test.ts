@@ -20,6 +20,8 @@ import {
 import { validatePortableVerificationReportV1 } from "../../src/reports/validationV1.js";
 import type { AuthorizedHcsObservationsV1Result } from "../../src/resolvers/authorizedObservationV1.js";
 import { resolveAuthorizedHcsObservationsV1 } from "../../src/resolvers/authorizedObservationV1.js";
+import { resolveAuthorizedAnchorRequestV1 } from "../../src/resolvers/coreAnchorRequestV1.js";
+import { evaluateIngestPayloadAnchorV1 } from "../../src/triangulation/ingestPayloadAnchorV1.js";
 import { triangulateAuthorizedDatasetV1 } from "../../src/triangulation/authorizedDatasetV1.js";
 import { triangulateAuthorizedIngestV1 } from "../../src/triangulation/authorizedIngestV1.js";
 import { compareEvidenceTriangulationV1 } from "../../src/triangulation/compareV1.js";
@@ -30,6 +32,11 @@ import {
 import matrix from "./fixtures/sourceFailureAggregateMatrixV1.json" with {
   type: "json",
 };
+import {
+  ANCHOR_REQUEST_REF,
+  neutralPayloadAnchorV1,
+  resolvedAnchorRequestV1,
+} from "./fixtures/payloadAnchorStubV1.js";
 
 vi.mock("../../src/verification/sourceIntentV1.js", () => ({
   verifyDatasetV1WithIntent: vi.fn(),
@@ -38,6 +45,16 @@ vi.mock("../../src/verification/sourceIntentV1.js", () => ({
 vi.mock("../../src/resolvers/authorizedObservationV1.js", () => ({
   resolveAuthorizedHcsObservationsV1: vi.fn(),
 }));
+// Ingest's committed receipt is Core's stored anchor payload. The payload-anchor checks have their
+// own decision matrix; here they are a neutral complete result so this matrix stays unchanged.
+vi.mock("../../src/resolvers/coreAnchorRequestV1.js", () => ({
+  resolveAuthorizedAnchorRequestV1: vi.fn(),
+}));
+vi.mock("../../src/triangulation/ingestPayloadAnchorV1.js", async (original) => {
+  const actual =
+    await original<typeof import("../../src/triangulation/ingestPayloadAnchorV1.js")>();
+  return { ...actual, evaluateIngestPayloadAnchorV1: vi.fn() };
+});
 vi.mock("../../src/profiles/ingest/v1.js", async (original) => {
   const actual =
     await original<typeof import("../../src/profiles/ingest/v1.js")>();
@@ -382,14 +399,15 @@ async function runIngest(cell: Cell) {
   vi.mocked(verifyIngestV1WithIntent).mockImplementation(async (value) =>
     ingestSource(cell.source, value.receipt !== undefined),
   );
+  const committed =
+    cell.registry === "unavailable"
+      ? null
+      : { v: "v1", kind: "ingest_receipt", mode: "register_and_anchor" };
+  vi.mocked(resolveAuthorizedAnchorRequestV1).mockResolvedValue(
+    resolvedAnchorRequestV1(committed),
+  );
   vi.mocked(resolveAuthorizedHcsObservationsV1).mockResolvedValue(
-    resolution(
-      "ingest",
-      cell.registry === "unavailable"
-        ? null
-        : { v: "v1", kind: "ingest_receipt", mode: "register_and_anchor" },
-      cell.observation,
-    ),
+    resolution("ingest", committed, cell.observation),
   );
   vi.mocked(verifyIngestV1Receipt).mockReturnValue({
     ok: true,
@@ -407,6 +425,7 @@ async function runIngest(cell: Cell) {
     },
     bundle: {},
     material: { kind: "json", value: {} },
+    anchor_request: ANCHOR_REQUEST_REF,
     hcs_reference: { message_id: "7@0.0.12345" },
   } as never);
 }
@@ -431,6 +450,7 @@ const expectedSourceChecks = (cell: Cell, prefix: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(evaluateIngestPayloadAnchorV1).mockResolvedValue(neutralPayloadAnchorV1());
 });
 
 describe("source failure aggregate matrix", () => {
@@ -893,6 +913,9 @@ describe("resolver contradictions and denial combined with source failure", () =
         ),
       };
     });
+    vi.mocked(resolveAuthorizedAnchorRequestV1).mockResolvedValue(
+      resolvedAnchorRequestV1({ v: "v1", kind: "ingest_receipt", mode: "register_and_anchor" }),
+    );
     vi.mocked(resolveAuthorizedHcsObservationsV1).mockResolvedValue(
       resolution(
         "ingest",
@@ -916,6 +939,7 @@ describe("resolver contradictions and denial combined with source failure", () =
       },
       bundle: {},
       material: { kind: "json", value: {} },
+      anchor_request: ANCHOR_REQUEST_REF,
       hcs_reference: { message_id: "7@0.0.12345" },
     } as never);
     expect(out.consistency).toBe("source_failed");

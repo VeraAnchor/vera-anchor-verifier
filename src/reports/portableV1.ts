@@ -1,11 +1,8 @@
-import type { VerificationReport, VerificationOutcome } from "../contracts/verification.js";
+import type { VerificationOutcome, VerificationReport } from "../contracts/verification.js";
 import { sha3_512Hex } from "../crypto/sha3.js";
 import { domainTextBytes, utf8Length } from "../internal/bytesV1.js";
-import { canonicalizeVerificationCoreV1, computeVerificationCoreDigestV1 } from "./coreV1.js";
-import type { ExecutionV1Report } from "../profiles/execution/verificationV1.js";
 import type { IndependentStandardsV1Report } from "../profiles/execution/independentStandardsV1.js";
-import type { PublicTriangulationV1Result } from "../triangulation/publicV1.js";
-import type { PublicExecutionTriangulationV1Result } from "../triangulation/executionPublicV1.js";
+import type { ExecutionV1Report } from "../profiles/execution/verificationV1.js";
 import type { AuthorizedDatasetTriangulationV1Result } from "../triangulation/authorizedDatasetV1.js";
 import type { AuthorizedIngestTriangulationV1Result } from "../triangulation/authorizedIngestV1.js";
 import {
@@ -13,6 +10,13 @@ import {
   isSourceFailureFindingV1,
   type TriangulationRelationshipResultV1,
 } from "../triangulation/compareV1.js";
+import type { PublicExecutionTriangulationV1Result } from "../triangulation/executionPublicV1.js";
+import type { PublicTriangulationV1Result } from "../triangulation/publicV1.js";
+import { canonicalizeVerificationCoreV1, computeVerificationCoreDigestV1 } from "./coreV1.js";
+import {
+  checkIngestPayloadAnchorContextV1,
+  hasIngestPayloadAnchorFindingsV1,
+} from "./ingestPayloadAnchorContextV1.js";
 
 export const PORTABLE_VERIFICATION_REPORT_SCHEMA_VERSION = "va.portable-verification-report.v1";
 const DOMAIN = "va:portable-verification-report:v1";
@@ -349,15 +353,22 @@ function context(input: PortableVerificationReportV1Input): { report: Verificati
     const relationshipConflict = result.relationships.some((entry) => entry.status === "conflict");
     const resolutionConflict = resolution.hedera_mirror === "conflict" ||
       resolution.ingest_receipt === "invalid" || resolution.ingest_receipt === "conflict";
+    // Results from releases before the payload-anchor chain carry neither the summary nor its findings.
+    const hasSummary = Object.hasOwn(result, "payload_anchor") && result.payload_anchor !== undefined;
+    if (hasSummary !== hasIngestPayloadAnchorFindingsV1(result.report.findings)) {
+      throw new TypeError("Authorized Ingest payload-anchor summary and findings disagree");
+    }
+    const anchored = hasSummary ? checkIngestPayloadAnchorContextV1(result.payload_anchor, result.report.findings) : null;
     const complete = resolution.authorized_core === "resolved" &&
       resolution.hedera_mirror === "resolved" && resolution.ingest_receipt === "resolved" &&
-      result.relationships.every((entry) => entry.status === "consistent");
+      result.relationships.every((entry) => entry.status === "consistent") && (anchored === null || anchored.complete);
     const accepted = authorizedAggregates(result.report, relationshipConflict || resolutionConflict, complete);
     if (!accepted.includes(state)) throw new TypeError("Inconsistent authorized Ingest aggregate");
     return { report: result.report, context: {
       consistency: state,
       relationships,
       resolution: json(resolution),
+      ...(anchored ? { payload_anchor: json(anchored.context) } : {}),
     } };
   }
   if (input.kind !== "execution_triangulation") throw new TypeError("Unsupported portable report kind");

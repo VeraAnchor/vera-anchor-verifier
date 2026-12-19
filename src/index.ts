@@ -132,6 +132,22 @@ export type { AuthorizedDatasetHcsReferenceV1, AuthorizedDatasetTriangulationV1C
 
 export { parseAuthorizedIngestReceiptV1, triangulateAuthorizedIngestV1 }
   from "./triangulation/authorizedIngestV1.js";
+export { INGEST_PAYLOAD_ANCHOR_CHECKS, INGEST_PAYLOAD_ANCHOR_PROFILE, evaluateIngestPayloadAnchorV1 }
+  from "./triangulation/ingestPayloadAnchorV1.js";
+export type { IngestLedgerDecryptV1Input, IngestPayloadAnchorV1Input, IngestPayloadAnchorV1Result,
+  IngestPayloadAnchorV1Summary } from "./triangulation/ingestPayloadAnchorV1.js";
+export {
+  CORE_HASH_LIMITS_V1, CORE_IGNORE_HASH_KEYS_V1, MERKLE_ANCHOR_ENVELOPE_SCHEMA, MERKLE_ANCHOR_ENVELOPE_VERSION,
+  canonicalEnvelopeV1, computeCoreAnchorHashV1, computeCorePayloadCommitmentV1, computeEnvelopePayloadHashV1,
+  coreCanonicalStringifyV1, parseMerkleAnchorEnvelopeV2,
+} from "./profiles/ingest/payloadAnchorV1.js";
+export type { CoreAnchorHashBasisV1, CorePayloadCommitmentV1, MerkleAnchorEnvelopeV2, MerkleAnchorEnvelopeV2Parse }
+  from "./profiles/ingest/payloadAnchorV1.js";
+export { decryptLedgerMessageV1, parseLedgerMessageV1 } from "./profiles/ingest/ledgerDecryptV1.js";
+export type { LedgerDecryptV1Result, LedgerMessageV1, LedgerMessageV1Parse } from "./profiles/ingest/ledgerDecryptV1.js";
+export { resolveAuthorizedAnchorRequestV1 } from "./resolvers/coreAnchorRequestV1.js";
+export type { AuthorizedAnchorRequestV1, AuthorizedAnchorRequestV1Request, AuthorizedAnchorRequestV1Result }
+  from "./resolvers/coreAnchorRequestV1.js";
 export type { AuthorizedIngestHcsReferenceV1, AuthorizedIngestReceiptV1Result,
   AuthorizedIngestTriangulationV1Config, AuthorizedIngestTriangulationV1Input,
   AuthorizedIngestTriangulationV1Result } from "./triangulation/authorizedIngestV1.js";

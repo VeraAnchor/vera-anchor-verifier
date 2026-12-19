@@ -167,7 +167,9 @@ function result(options: Readonly<{
       hedera_mirror: mirror,
       ingest_receipt: receipt,
     },
-  };
+    // A result shaped as before the payload-anchor checks existed: reports built from such results
+    // keep their earlier context and digest, and must stay valid.
+  } as Omit<AuthorizedIngestTriangulationV1Result, "payload_anchor"> as AuthorizedIngestTriangulationV1Result;
 }
 
 function policy(): VerificationPolicyV1 {

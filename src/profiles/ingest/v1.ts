@@ -1,4 +1,5 @@
 import { hashHfV1 } from "../../hf/hashContractV1.js";
+import { hexToBytes } from "../../internal/bytesV1.js";
 
 const HEX = /^[0-9a-f]{128}$/;
 const OBJECT_KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
@@ -377,7 +378,7 @@ function computedRoot(items: readonly Item[]): string {
       const left = level[index];
       if (!left) invalid("merkle.left");
       const right = level[index + 1] ?? left;
-      next.push(hashHfV1({ material: "raw", domain: "va:ingest:node:v1", bytes: Buffer.from(left + right, "hex") }));
+      next.push(hashHfV1({ material: "raw", domain: "va:ingest:node:v1", bytes: hexToBytes(left + right) }));
     }
     level = next;
   }
