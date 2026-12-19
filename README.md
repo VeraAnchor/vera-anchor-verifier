@@ -34,10 +34,12 @@ See [Verification semantics](docs/verification-semantics.md) and the [Threat mod
 ## Installation
 
 ```sh
-npm install @veraanchor/verifier
+npm install @veraanchor/verifier@0.4.0
 ```
 
-The package is ESM-only and has no runtime dependencies.
+Upgrading from 0.3.x: 0.4.0 changes aggregate labels, reason codes and the authorized Ingest input. See the [Changelog](CHANGELOG.md).
+
+The package is ESM-only. Its one runtime dependency, `@noble/hashes`, provides SHA3-512 in browser builds.
 
 Node.js 24 is recommended for the full feature set. The supported runtime range is defined by the package metadata.
 
@@ -222,6 +224,13 @@ File bytes are supplied as `Uint8Array` chunks (for example `File.stream()`).
 The SDK limits still apply (5,000 files, 1 GiB). Results are identical to the
 Node `"."` export; the test suite checks this against the golden vectors.
 
+## Browser: Ingest verification
+
+`@veraanchor/verifier/ingest` is a browser-safe entry with the Ingest verification,
+payload-anchor and authorized Ingest APIs. Its import graph has no `node:*` import
+and no `Buffer`, and it excludes policy evaluation, execution and HCS standards.
+Local ledger decryption uses WebCrypto.
+
 ## Policy decisions
 
 Policy evaluation keeps application acceptance separate from verification mechanics:
@@ -232,7 +241,7 @@ Policy evaluation keeps application acceptance separate from verification mechan
 
 Verification intent and policy must be supplied independently by the relying party. Untrusted evidence cannot define its own sufficient acceptance threshold.
 
-The current public assurance dimension is `mirror_corroboration`. It must not be interpreted as consensus-signature, account-control, publisher-key, or DID-controller authentication.
+The assurance dimensions are `mirror_corroboration` and the opt-in `local_ledger_decryption`, which denies authorized Ingest results whose only ledger basis is Core's attested decryption. Neither may be interpreted as consensus-signature, account-control, publisher-key, or DID-controller authentication.
 
 ## Conformance
 

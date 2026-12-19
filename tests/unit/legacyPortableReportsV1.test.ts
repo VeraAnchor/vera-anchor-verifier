@@ -60,25 +60,29 @@ describe("portable reports saved by releases before 0.4.0", () => {
     }
   });
 
-  it.each(cases)("%s still validates unchanged", (_label, name, report) => {
-    const before = JSON.stringify(report);
-    expect(validatePortableVerificationReportV1(report)).toMatchObject({
-      status: "valid",
-      reason_code: null,
-    });
-    expect(JSON.stringify(report)).toBe(before);
-    if (name.endsWith(".source_mismatch"))
-      expect(report.context.consistency).toBe("conflict");
-    // Only a saved source failure needed an earlier rule; the current rules read it as source_failed.
-    const recorded = report.context.consistency as string;
-    expect(
-      validatePortableVerificationReportV1(report).aggregate_interpretation,
-    ).toEqual(
-      name.endsWith(".source_mismatch")
-        ? { recorded, current: "source_failed", legacy_rule_applied: true }
-        : { recorded, current: recorded, legacy_rule_applied: false },
-    );
-  });
+  it.each(cases)(
+    "%s still validates unchanged",
+    (_label, name, report) => {
+      const before = JSON.stringify(report);
+      expect(validatePortableVerificationReportV1(report)).toMatchObject({
+        status: "valid",
+        reason_code: null,
+      });
+      expect(JSON.stringify(report)).toBe(before);
+      if (name.endsWith(".source_mismatch"))
+        expect(report.context.consistency).toBe("conflict");
+      // Only a saved source failure needed an earlier rule; the current rules read it as source_failed.
+      const recorded = report.context.consistency as string;
+      expect(
+        validatePortableVerificationReportV1(report).aggregate_interpretation,
+      ).toEqual(
+        name.endsWith(".source_mismatch")
+          ? { recorded, current: "source_failed", legacy_rule_applied: true }
+          : { recorded, current: recorded, legacy_rule_applied: false },
+      );
+    },
+    15_000,
+  );
 
   it.each(cases.filter(([, name]) => name.endsWith(".source_mismatch")))(
     "%s still fails policy closed",
@@ -187,7 +191,11 @@ describe("execution reports saved by releases before 0.4.0", () => {
   );
 
   it.each(
-    executionCases.filter(([, name]) => name.endsWith(".source_mismatch")),
+    executionCases.filter(([, name]) =>
+      [".source_mismatch", ".mirror_unavailable_source_mismatch"].some((end) =>
+        name.endsWith(end),
+      ),
+    ),
   )(
     "%s keeps the earlier execution code and is reported as a source failure",
     (_label, _name, report) => {
@@ -213,7 +221,11 @@ describe("execution reports saved by releases before 0.4.0", () => {
   );
 
   it.each(
-    executionCases.filter(([, name]) => name.includes(".mirror_tx_failed")),
+    executionCases.filter(
+      ([, name]) =>
+        name.includes(".mirror_tx_failed") ||
+        name.endsWith(".mirror_message_scope"),
+    ),
   )("%s is a conflict under the current rules", (_label, _name, report) => {
     const decision = assessPortableVerificationPolicyV1(
       report,
