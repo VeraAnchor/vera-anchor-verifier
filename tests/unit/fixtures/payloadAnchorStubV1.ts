@@ -8,9 +8,14 @@ import {
   type IngestPayloadAnchorV1Result,
 } from "../../../src/triangulation/ingestPayloadAnchorV1.js";
 
-export const ANCHOR_REQUEST_REF = Object.freeze({ id: "11111111-1111-4111-8111-111111111111", proof_date: "2026-12-18" });
+export const ANCHOR_REQUEST_REF = Object.freeze({
+  id: "11111111-1111-4111-8111-111111111111",
+  proof_date: "2026-12-18",
+});
 
-export function resolvedAnchorRequestV1(payload: unknown): AuthorizedAnchorRequestV1Result {
+export function resolvedAnchorRequestV1(
+  payload: unknown,
+): AuthorizedAnchorRequestV1Result {
   return Object.freeze({
     status: "resolved" as const,
     reason_code: null,
@@ -35,16 +40,34 @@ export function resolvedAnchorRequestV1(payload: unknown): AuthorizedAnchorReque
 }
 
 export function neutralPayloadAnchorV1(): IngestPayloadAnchorV1Result {
-  const pass = (check_id: string) => Object.freeze({ check_id, outcome: "pass" as const, reason_code: null,
-    observation_ids: Object.freeze([]) });
-  const skipped = (check_id: string, reason_code: string) => Object.freeze({ check_id, outcome: "skipped" as const,
-    reason_code, observation_ids: Object.freeze([]) });
+  const pass = (check_id: string) =>
+    Object.freeze({
+      check_id,
+      outcome: "pass" as const,
+      reason_code: null,
+      observation_ids: Object.freeze([]),
+    });
+  const skipped = (check_id: string, reason_code: string) =>
+    Object.freeze({
+      check_id,
+      outcome: "skipped" as const,
+      reason_code,
+      observation_ids: Object.freeze([]),
+    });
   return Object.freeze({
     findings: Object.freeze([
-      pass(C.committed_receipt), pass(C.payload_hash), pass(C.payload_bytes), pass(C.anchor_hash), pass(C.envelope),
-      pass(C.ledger_metadata), skipped(C.ledger_decrypt, "LEDGER_DECRYPT_NOT_REQUESTED"),
+      pass(C.committed_receipt),
+      pass(C.payload_hash),
+      pass(C.payload_bytes),
+      pass(C.anchor_hash),
+      pass(C.envelope),
+      pass(C.ledger_metadata),
+      skipped(C.ledger_decrypt, "LEDGER_DECRYPT_NOT_REQUESTED"),
       skipped(C.held_receipt, "INGEST_HELD_RECEIPT_NOT_SUPPLIED"),
-      Object.freeze({ ...pass(C.commitment_boundary), reason_code: "INGEST_COMMITMENT_BOUNDARY_DISCLOSED" }),
+      Object.freeze({
+        ...pass(C.commitment_boundary),
+        reason_code: "INGEST_COMMITMENT_BOUNDARY_DISCLOSED",
+      }),
     ]),
     observations: Object.freeze([]),
     complete: true,
@@ -55,6 +78,7 @@ export function neutralPayloadAnchorV1(): IngestPayloadAnchorV1Result {
       payload_commitment: "computed" as const,
       envelope: "ok" as const,
       ledger_basis: "core_attested" as const,
+      transaction_binding: "none" as const,
       ledger_decrypt: "not_requested" as const,
       held_receipt: "not_supplied" as const,
       claim_boundary: Object.freeze({

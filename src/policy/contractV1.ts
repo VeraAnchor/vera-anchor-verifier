@@ -3,9 +3,14 @@ import type { PortableVerificationReportV1 } from "../reports/portableV1.js";
 
 export const VERIFICATION_POLICY_SCHEMA_VERSION = "va.verification-policy.v1";
 
-/** Assurance dimensions are independent; they are not a numeric trust score. */
+/**
+ * Assurance dimensions are independent; they are not a numeric trust score.
+ * local_ledger_decryption (opt-in): the Ingest ledger plaintext was decrypted by
+ * the verifier from Mirror-bound bytes. A result whose only ledger basis is Core's
+ * attested decryption (core_attested) is denied.
+ */
 export type VerificationPolicyAssuranceV1 =
-  | "mirror_corroboration";
+  "mirror_corroboration" | "local_ledger_decryption";
 
 export type VerificationPolicyV1 = Readonly<{
   schema_version: typeof VERIFICATION_POLICY_SCHEMA_VERSION;

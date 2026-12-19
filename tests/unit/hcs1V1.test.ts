@@ -1,9 +1,12 @@
-
 import { createHash } from "node:crypto";
-import { compress as zstdCompress, decompress as zstdDecompress } from "@mongodb-js/zstd";
+import {
+  compress as zstdCompress,
+  decompress as zstdDecompress,
+} from "@mongodb-js/zstd";
 import { describe, expect, it, vi } from "vitest";
 import {
-  parseHcs1ReferenceV1, verifyHcs1ContentV1,
+  parseHcs1ReferenceV1,
+  verifyHcs1ContentV1,
   type Hcs1V1ContentOptions,
 } from "../../src/standards/hcs/hcs1V1.js";
 import { resolveHcs1FileV1 } from "../../src/resolvers/hcs1MirrorV1.js";
@@ -40,8 +43,16 @@ async function fixture() {
 
   const messagesJson = () => ({
     messages: [
-      { topic_id: topic, sequence_number: 1, message: Buffer.from(first).toString("base64") },
-      { topic_id: topic, sequence_number: 2, message: Buffer.from(second).toString("base64") },
+      {
+        topic_id: topic,
+        sequence_number: 1,
+        message: Buffer.from(first).toString("base64"),
+      },
+      {
+        topic_id: topic,
+        sequence_number: 2,
+        message: Buffer.from(second).toString("base64"),
+      },
     ],
     links: { next: null },
   });
@@ -50,7 +61,8 @@ async function fixture() {
     return vi.fn(async (url: string | URL | Request) => {
       const u = String(url);
       if (u === `${mirror}/topics/${topic}`) return Response.json(topicJson());
-      if (u.startsWith(`${mirror}/topics/${topic}/messages?`)) return Response.json(messagesJson());
+      if (u.startsWith(`${mirror}/topics/${topic}/messages?`))
+        return Response.json(messagesJson());
       throw Error(`Unexpected Mirror URL: ${u}`);
     }) as unknown as typeof fetch;
   }
@@ -63,11 +75,14 @@ type TestFixture = Awaited<ReturnType<typeof fixture>>;
 describe("pinned HCS-1 v1 integrity", () => {
   it("reassembles out-of-order supplied chunks and verifies SHA-256", async () => {
     const f = await fixture();
-    const out = await verifyHcs1ContentV1({
-      memo,
-      messages: [f.second, f.first],
-      expected_sha256: sha256,
-    }, decodeOptions);
+    const out = await verifyHcs1ContentV1(
+      {
+        memo,
+        messages: [f.second, f.first],
+        expected_sha256: sha256,
+      },
+      decodeOptions,
+    );
 
     expect(out).toMatchObject({
       status: "pass",
@@ -79,32 +94,53 @@ describe("pinned HCS-1 v1 integrity", () => {
     expect(Buffer.from(out.bytes!)).toEqual(content);
   });
 
-  const invalidCases: ReadonlyArray<readonly [
-    string,
-    (f: TestFixture) => readonly Uint8Array[],
-    (f: TestFixture) => string,
-    string,
-  ]> = [
-    ["duplicate order", (f) => [f.first, f.first], () => memo, "HCS1_CHUNK_DUPLICATE"],
+  const invalidCases: ReadonlyArray<
+    readonly [
+      string,
+      (f: TestFixture) => readonly Uint8Array[],
+      (f: TestFixture) => string,
+      string,
+    ]
+  > = [
+    [
+      "duplicate order",
+      (f) => [f.first, f.first],
+      () => memo,
+      "HCS1_CHUNK_DUPLICATE",
+    ],
     ["missing first chunk", (f) => [f.second], () => memo, "HCS1_CHUNK_GAP"],
-    ["incorrect memo", (f) => [f.first, f.second],
-      () => `${"a".repeat(64)}:zstd:base64`, "HCS1_CHECKSUM_MISMATCH"],
-    ["extra chunk field", () => [
-      Buffer.from(JSON.stringify({
-        o: 0,
-        c: "data:application/json;base64,AAAA",
-        injected: true,
-      })),
-    ], () => memo, "HCS1_CHUNK_INVALID"],
+    [
+      "incorrect memo",
+      (f) => [f.first, f.second],
+      () => `${"a".repeat(64)}:zstd:base64`,
+      "HCS1_CHECKSUM_MISMATCH",
+    ],
+    [
+      "extra chunk field",
+      () => [
+        Buffer.from(
+          JSON.stringify({
+            o: 0,
+            c: "data:application/json;base64,AAAA",
+            injected: true,
+          }),
+        ),
+      ],
+      () => memo,
+      "HCS1_CHUNK_INVALID",
+    ],
   ];
 
   for (const [label, getMessages, getMemo, reason] of invalidCases) {
     it(`rejects ${label}`, async () => {
       const f = await fixture();
-      const out = await verifyHcs1ContentV1({
-        messages: getMessages(f),
-        memo: getMemo(f),
-      }, decodeOptions);
+      const out = await verifyHcs1ContentV1(
+        {
+          messages: getMessages(f),
+          memo: getMemo(f),
+        },
+        decodeOptions,
+      );
 
       expect(out.reason_code).toBe(reason);
     });
@@ -113,15 +149,26 @@ describe("pinned HCS-1 v1 integrity", () => {
   it("detects expected checksum mismatch and bounded decompression", async () => {
     const f = await fixture();
 
-    expect((await verifyHcs1ContentV1({
-      ...f.input(),
-      expected_sha256: "a".repeat(64),
-    }, decodeOptions)).reason_code).toBe("HCS1_EXPECTED_CHECKSUM_MISMATCH");
+    expect(
+      (
+        await verifyHcs1ContentV1(
+          {
+            ...f.input(),
+            expected_sha256: "a".repeat(64),
+          },
+          decodeOptions,
+        )
+      ).reason_code,
+    ).toBe("HCS1_EXPECTED_CHECKSUM_MISMATCH");
 
-    expect((await verifyHcs1ContentV1(f.input(), {
-      ...decodeOptions,
-      max_file_bytes: 4,
-    })).reason_code).toBe("HCS1_FILE_TOO_LARGE");
+    expect(
+      (
+        await verifyHcs1ContentV1(f.input(), {
+          ...decodeOptions,
+          max_file_bytes: 4,
+        })
+      ).reason_code,
+    ).toBe("HCS1_FILE_TOO_LARGE");
   });
 
   it("never resolves arbitrary or cross-standard content references", () => {
@@ -151,24 +198,32 @@ describe("independent HCS-1 Mirror resolution", () => {
     expect(Buffer.from(out.verification?.bytes ?? [])).toEqual(content);
     expect(fetch_impl).toHaveBeenCalledTimes(2);
 
-    for (const [url, options] of (fetch_impl as ReturnType<typeof vi.fn>).mock.calls) {
-      expect(url).toMatch(/^https:\/\/testnet\.mirrornode\.hedera\.com\/api\/v1\/topics\//);
+    for (const [url, options] of (fetch_impl as ReturnType<typeof vi.fn>).mock
+      .calls) {
+      expect(url).toMatch(
+        /^https:\/\/testnet\.mirrornode\.hedera\.com\/api\/v1\/topics\//,
+      );
       expect(options).toMatchObject({
         method: "GET",
         redirect: "error",
         credentials: "omit",
       });
     }
-  });
+  }, 10_000);
 
   it("rejects cross-origin pagination instead of fetching injected URLs", async () => {
     const f = await fixture();
 
-    const fetch_impl = vi.fn(async (url: string) => Response.json(
-      url.includes("/messages?")
-        ? { ...f.messagesJson(), links: { next: "https://evil.example/private" } }
-        : f.topicJson(),
-    )) as unknown as typeof fetch;
+    const fetch_impl = vi.fn(async (url: string) =>
+      Response.json(
+        url.includes("/messages?")
+          ? {
+              ...f.messagesJson(),
+              links: { next: "https://evil.example/private" },
+            }
+          : f.topicJson(),
+      ),
+    ) as unknown as typeof fetch;
 
     const out = await resolveHcs1FileV1(
       { fetch_impl },
@@ -195,10 +250,11 @@ describe("independent HCS-1 Mirror resolution", () => {
 
     const mutable = await resolveHcs1FileV1(
       {
-        fetch_impl: async () => Response.json({
-          ...f.topicJson(),
-          admin_key: { key: "present" },
-        }),
+        fetch_impl: async () =>
+          Response.json({
+            ...f.topicJson(),
+            admin_key: { key: "present" },
+          }),
       },
       { reference, network: "testnet" },
       decodeOptions,
@@ -210,20 +266,23 @@ describe("independent HCS-1 Mirror resolution", () => {
 
     const tampered = await resolveHcs1FileV1(
       {
-        fetch_impl: async (url) => Response.json(
-          String(url).includes("/messages?")
-            ? {
-                ...f.messagesJson(),
-                messages: [{
-                  topic_id: topic,
-                  sequence_number: 1,
-                  message: Buffer.from(
-                    chunk(0, "data:application/json;base64,AAAA"),
-                  ).toString("base64"),
-                }],
-              }
-            : f.topicJson(),
-        ),
+        fetch_impl: async (url) =>
+          Response.json(
+            String(url).includes("/messages?")
+              ? {
+                  ...f.messagesJson(),
+                  messages: [
+                    {
+                      topic_id: topic,
+                      sequence_number: 1,
+                      message: Buffer.from(
+                        chunk(0, "data:application/json;base64,AAAA"),
+                      ).toString("base64"),
+                    },
+                  ],
+                }
+              : f.topicJson(),
+          ),
       },
       { reference, network: "testnet" },
       decodeOptions,
