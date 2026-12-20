@@ -13,6 +13,7 @@ import {
 import type { ExplorerPublicTransportV1 } from "../resolvers/explorerTransportV1.js";
 import type { ExplorerPublicationV1 } from "../resolvers/explorerPublicV1.js";
 import {
+  checkHederaMirrorV1Config,
   resolveHederaPublicationV1,
   type HederaMirrorV1Config,
   type HederaPublicationObservationV1,
@@ -311,7 +312,7 @@ async function execute(
     hedera_mirror: mirror?.status ?? "not_requested",
   });
   return Object.freeze({
-    // An invalid public record, disclosure or Mirror response contradicts the evidence, like a conflict.
+    // A public record, disclosure or Mirror conflict contradicts the evidence; unavailable evidence does not.
     consistency:
       conflicts.length || publicResolutionContradictionV1(resolution)
         ? ("conflict" as const)
@@ -337,6 +338,7 @@ export async function triangulateDatasetV1(
   const network = requiredNetwork(input.intent.subject);
   if (input.intent.subject.kind !== "dataset")
     throw new TypeError("Dataset triangulation requires dataset intent");
+  checkHederaMirrorV1Config(config.mirror, network);
   const source = await verifyDatasetV1WithIntent(input);
   const published = await resolveExplorerDatasetPublicationV1(config.explorer, {
     dataset_key: input.intent.subject.id,
@@ -353,6 +355,7 @@ export async function triangulateIngestV1(
   const network = requiredNetwork(input.intent.subject);
   if (input.intent.subject.kind !== "ingest")
     throw new TypeError("Ingest triangulation requires ingest intent");
+  checkHederaMirrorV1Config(config.mirror, network);
   const source = await verifyIngestV1WithIntent(input);
   const published = await resolveExplorerIngestPublicationV1(config.explorer, {
     ingest_object_key: input.intent.subject.id,

@@ -11,7 +11,8 @@ import {
   type CoreAuthorizedV1Config,
 } from "./coreAuthorizedV1.js";
 import {
-  resolveHederaMessageV1,
+  checkHederaMirrorV1Config,
+  observeHederaMessageV1,
   type HederaMessageLocatorV1,
   type HederaMessageObservationV1,
   type HederaMirrorV1Config,
@@ -130,6 +131,7 @@ export async function resolveAuthorizedHcsObservationsV1(
     throw new TypeError("Authorized HCS observations require Core config and request");
   }
   checkedSubject(input.subject, input.request.network);
+  checkHederaMirrorV1Config(config.mirror, input.request.network);
 
   const core = await resolveAuthorizedHcsEvidenceV1(config.core, input.request);
   if (core.status !== "resolved" || !core.evidence) {
@@ -159,7 +161,8 @@ export async function resolveAuthorizedHcsObservationsV1(
     });
   }
 
-  const mirror = await resolveHederaMessageV1(config.mirror ?? {}, prepared.mirror_locator, input.subject);
+  // The locator comes from Core's response, so a malformed transaction id in it leaves Mirror unavailable.
+  const mirror = await observeHederaMessageV1(config.mirror ?? {}, prepared.mirror_locator, input.subject);
   return Object.freeze({
     core,
     authorized_observation: prepared.observation,

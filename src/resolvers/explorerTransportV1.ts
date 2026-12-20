@@ -7,7 +7,7 @@ export type ExplorerPublicTransportV1 = Readonly<{
 }>;
 
 export type ExplorerPublicHttpResultV1 = Readonly<{
-  status: "ok" | "not_found" | "unavailable" | "invalid";
+  status: "ok" | "not_found" | "unavailable" | "conflict";
   reason_code: string | null;
   body: unknown | null;
 }>;
@@ -77,13 +77,13 @@ export async function readExplorerPublicV1(
     if (!response.ok) return { status: "unavailable", reason_code: "EXPLORER_HTTP_UNAVAILABLE", body: null };
     const declaredNetwork = response.headers.get("x-hedera-network");
     if (declaredNetwork && declaredNetwork !== network) {
-      return { status: "invalid", reason_code: "EXPLORER_NETWORK_MISMATCH", body: null };
+      return { status: "conflict", reason_code: "EXPLORER_NETWORK_MISMATCH", body: null };
     }
     const declaredSize = response.headers.get("content-length");
     if (declaredSize && Number(declaredSize) > budget) {
-      return { status: "invalid", reason_code: "EXPLORER_RESPONSE_TOO_LARGE", body: null };
+      return { status: "unavailable", reason_code: "EXPLORER_RESPONSE_TOO_LARGE", body: null };
     }
-    if (!response.body) return { status: "invalid", reason_code: "EXPLORER_EMPTY_RESPONSE", body: null };
+    if (!response.body) return { status: "unavailable", reason_code: "EXPLORER_EMPTY_RESPONSE", body: null };
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -94,7 +94,7 @@ export async function readExplorerPublicV1(
         size += next.value.byteLength;
         if (size > budget) {
           await reader.cancel().catch(() => undefined);
-          return { status: "invalid", reason_code: "EXPLORER_RESPONSE_TOO_LARGE", body: null };
+          return { status: "unavailable", reason_code: "EXPLORER_RESPONSE_TOO_LARGE", body: null };
         }
         chunks.push(next.value);
       }
@@ -111,10 +111,10 @@ export async function readExplorerPublicV1(
     try {
       parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     } catch {
-      return { status: "invalid", reason_code: "EXPLORER_RESPONSE_INVALID", body: null };
+      return { status: "unavailable", reason_code: "EXPLORER_RESPONSE_INVALID", body: null };
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { status: "invalid", reason_code: "EXPLORER_RESPONSE_INVALID", body: null };
+      return { status: "unavailable", reason_code: "EXPLORER_RESPONSE_INVALID", body: null };
     }
     return { status: "ok", reason_code: null, body: parsed };
   } catch {

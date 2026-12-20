@@ -207,7 +207,7 @@ describe("Explorer public record resolver v1", () => {
           network: "testnet",
         })
       ).status,
-    ).toBe("invalid");
+    ).toBe("conflict");
     const header = mocked(() => json(datasetRow(), 200, "mainnet"));
     expect(
       (
@@ -378,7 +378,7 @@ describe("Explorer public record resolver v1", () => {
           req,
         )
       ).status,
-    ).toBe("invalid");
+    ).toBe("unavailable");
     expect(
       (
         await resolveExplorerDatasetV1(
@@ -388,7 +388,7 @@ describe("Explorer public record resolver v1", () => {
           req,
         )
       ).status,
-    ).toBe("invalid");
+    ).toBe("unavailable");
   });
 
   it("fails closed on oversized public responses without buffering the full body", async () => {
@@ -398,7 +398,7 @@ describe("Explorer public record resolver v1", () => {
       dataset_key: "research.dataset",
       network: "testnet",
     });
-    expect(out.status).toBe("invalid");
+    expect(out.status).toBe("unavailable");
     expect(out.reason_code).toBe("EXPLORER_RESPONSE_TOO_LARGE");
   });
 
@@ -490,7 +490,7 @@ describe("Explorer-assisted public HCS publication disclosure", () => {
       dataset_key: "research.dataset",
       network: "testnet",
     });
-    expect(out.disclosure.status).toBe("invalid");
+    expect(out.disclosure.status).toBe("conflict");
   });
 
   it("fails closed on a wrong-network Core response or failed provider hash check", async () => {

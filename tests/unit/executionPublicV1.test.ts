@@ -205,6 +205,20 @@ describe("Independent public execution triangulation", () => {
     expect(m.calls).toHaveLength(1);
   });
 
+  it("leaves a scoped result with a malformed network unavailable, never a conflict", async () => {
+    const m = mock({
+      publicEvidence: resultEvidence(),
+      publicResult: { id: RESULT, job_id: JOB, hedera_network: "MAINNET" },
+    });
+    const out = await triangulatePublicExecutionV1(
+      m.config,
+      assertion(resultEvidence(), RESULT),
+    );
+    expect(out.status).toBe("unavailable");
+    expect(out.reason_code).toBe("EXPLORER_RESULT_INVALID");
+    expect(m.calls).toHaveLength(1);
+  });
+
   it("rejects unselected job-level fallback when a result was requested", async () => {
     const m = mock({ publicEvidence: evidence() });
     const out = await triangulatePublicExecutionV1(

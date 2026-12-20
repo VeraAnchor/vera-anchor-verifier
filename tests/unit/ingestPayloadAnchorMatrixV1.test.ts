@@ -219,4 +219,4 @@ describe("Ingest browser-safe export: closure and parity", () => {
 });
 
 const MATRIX_SHA256 =
-  "819edebc87bc9e99ec1866291115afc78af70bbf9b7e8273f3329c3767cc1dbb";
+  "ca6eec60138ce94bf7dc387f365c0dac0c5b28b22c8f46e71be583c02f7af74b";

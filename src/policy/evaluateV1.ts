@@ -1,4 +1,8 @@
 import {
+  authorizedResolutionContradictionV1,
+  publicResolutionContradictionV1,
+} from "../triangulation/resolutionContradictionV1.js";
+import {
   createPortableVerificationReportV1,
   type PortableVerificationReportV1,
 } from "../reports/portableV1.js";
@@ -13,7 +17,11 @@ import {
   type ExecutionV1Input,
 } from "../profiles/execution/verificationV1.js";
 import { verifyExecutionWithIndependentStandardsV1 } from "../profiles/execution/independentStandardsV1.js";
-import { validatePortableVerificationReportV1 } from "../reports/validationV1.js";
+import {
+  isUnusableEvidenceFailureV1,
+  validatePortableVerificationReportV1,
+} from "../reports/validationV1.js";
+import { isContradictionFindingV1 } from "../triangulation/compareV1.js";
 import {
   triangulateDatasetV1,
   triangulateIngestV1,
@@ -391,8 +399,7 @@ function publicEvidence(
       resolution.hedera_mirror,
     ];
     const contradiction =
-      aggregate === "conflict" ||
-      statuses.some((status) => status === "conflict" || status === "invalid");
+      aggregate === "conflict" || publicResolutionContradictionV1(resolution);
     const complete =
       aggregate === "consistent" &&
       statuses.every((status) => status === "resolved") &&
@@ -464,11 +471,7 @@ function authorizedEvidence(
       : resolution.ingest_receipt;
   const contradiction =
     aggregate === "conflict" ||
-    resolution.authorized_core === "invalid" ||
-    resolution.hedera_mirror === "invalid" ||
-    resolution.hedera_mirror === "conflict" ||
-    profileStatus === "invalid" ||
-    profileStatus === "conflict";
+    authorizedResolutionContradictionV1(resolution, profileStatus);
   const complete =
     aggregate === "consistent" &&
     resolution.authorized_core === "resolved" &&
@@ -608,24 +611,26 @@ function decide(
       );
   }
   // A failed finding is never ignored merely because it wasn't named in policy.
-  // Contradictions between independent observations (triangulation.*, or an
-  // independently resolved standards reference) are conflicts; any other failed
-  // finding, including the locally recomputed standards.reference_summary, is a
-  // local source-verification failure.
-  const contradictionCheck = (id: string) =>
-    id.startsWith("triangulation.") ||
+  // Contradictions between independent observations (triangulation.*, a Core anchor
+  // row that contradicts the record, or an independently resolved standards
+  // reference) are conflicts; any other failed finding, including the locally
+  // recomputed standards.reference_summary, is a local source-verification failure.
+  // A failure an earlier release recorded for malformed or unavailable evidence is
+  // read as validation reads it: unresolved evidence, carried by the aggregate.
+  const contradiction = (f: (typeof report.core.findings)[number]) =>
+    isContradictionFindingV1(f) ||
     (report.kind === "independent_standards" &&
-      (id.startsWith("standards.reference.") ||
-        id === "standards.references_resolved"));
+      (f.check_id.startsWith("standards.reference.") ||
+        f.check_id === "standards.references_resolved"));
   const failedFindings = report.core.findings.filter(
-    (f) => f.outcome === "fail",
+    (f) => f.outcome === "fail" && !isUnusableEvidenceFailureV1(f),
   );
-  if (failedFindings.some((f) => contradictionCheck(f.check_id))) {
+  if (failedFindings.some(contradiction)) {
     req.push(
       outcome("verification.conflict", "fail", "POLICY_VERIFICATION_CONFLICT"),
     );
   }
-  if (failedFindings.some((f) => !contradictionCheck(f.check_id))) {
+  if (failedFindings.some((f) => !contradiction(f))) {
     req.push(
       outcome(
         "verification.source",

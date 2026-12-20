@@ -14,6 +14,8 @@ import {
   type AuthorizedHcsObservationsV1Config,
   type AuthorizedHcsObservationsV1Result,
 } from "../resolvers/authorizedObservationV1.js";
+import { HEDERA_TRANSACTION_ID } from "../resolvers/coreAuthorizedV1.js";
+import { checkHederaMirrorV1Config } from "../resolvers/hederaMirrorV1.js";
 import {
   verifyDatasetV1WithIntent,
   type DatasetV1IntentInput,
@@ -202,7 +204,8 @@ function checkedReference(
     (transaction !== undefined &&
       (transaction.length === 0 ||
         transaction.length > 256 ||
-        transaction.trim() !== transaction))
+        transaction.trim() !== transaction ||
+        !HEDERA_TRANSACTION_ID.test(transaction)))
   ) {
     throw new TypeError(
       "Authorized Dataset triangulation requires exactly one bounded HCS reference",
@@ -237,6 +240,7 @@ export async function triangulateAuthorizedDatasetV1(
     );
   }
   const reference = checkedReference(input.hcs_reference);
+  checkHederaMirrorV1Config(config.mirror, network);
 
   const source = sourceReportWithSubjectFact(
     await verifyDatasetV1WithIntent(input),

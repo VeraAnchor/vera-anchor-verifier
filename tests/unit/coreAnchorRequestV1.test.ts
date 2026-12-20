@@ -44,8 +44,9 @@ describe("Core anchor request proof_date forms", () => {
         // The request's date is recorded, never Core's rendering of it.
         expect(result.anchor_request?.proof_date).toBe(forms.requested);
       } else {
+        // Only a well-formed row for another record contradicts it; a malformed one is unavailable.
         expect([result.status, result.reason_code]).toEqual([
-          "invalid",
+          entry.result.endsWith("_MISMATCH") ? "invalid" : "unavailable",
           entry.result,
         ]);
         expect(result.anchor_request).toBeNull();

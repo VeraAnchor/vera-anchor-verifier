@@ -40,12 +40,23 @@ export async function resolveExplorerExecutionV1(
     const scoped = await readExplorerPublicV1(config, `/v1/sage/results/${selected}`, request.network);
     if (scoped.status !== "ok") return result(scoped.status, scoped.reason_code ?? "EXPLORER_RESULT_UNAVAILABLE");
     const row = record(scoped.body);
-    if (!row) return result("invalid", "EXPLORER_RESULT_INVALID");
+    if (!row) return result("unavailable", "EXPLORER_RESULT_INVALID");
     const resultId = identity(row.result_id ?? row.id);
     const jobId = identity(row.job_id);
-    if (!resultId || !jobId) return result("invalid", "EXPLORER_RESULT_SCOPE_MISSING");
-    if (resultId !== selected || jobId !== job ||
-        (row.hedera_network != null && row.hedera_network !== request.network)) {
+    if (!resultId || !jobId)
+      return result("unavailable", "EXPLORER_RESULT_SCOPE_MISSING");
+    if (
+      row.hedera_network != null &&
+      row.hedera_network !== "mainnet" &&
+      row.hedera_network !== "testnet"
+    ) {
+      return result("unavailable", "EXPLORER_RESULT_INVALID");
+    }
+    if (
+      resultId !== selected ||
+      jobId !== job ||
+      (row.hedera_network != null && row.hedera_network !== request.network)
+    ) {
       return result("conflict", "EXPLORER_RESULT_SCOPE_MISMATCH");
     }
   }
@@ -53,14 +64,26 @@ export async function resolveExplorerExecutionV1(
     undefined, selected ? { resultId: selected } : undefined);
   if (response.status !== "ok") return result(response.status, response.reason_code ?? "EXPLORER_EXECUTION_UNAVAILABLE");
   const body = record(response.body);
-  if (!body) return result("invalid", "EXPLORER_EXECUTION_INVALID");
+  if (!body) return result("unavailable", "EXPLORER_EXECUTION_INVALID");
   const execution = record(body.execution);
-  if (!execution || identity(execution.job_id) !== job || execution.hedera_network !== request.network) {
+  // Missing or malformed scope leaves the execution unavailable; only well-formed scope can contradict.
+  if (
+    !execution ||
+    !identity(execution.job_id) ||
+    (execution.hedera_network !== "mainnet" &&
+      execution.hedera_network !== "testnet")
+  ) {
+    return result("unavailable", "EXPLORER_EXECUTION_INVALID");
+  }
+  if (
+    identity(execution.job_id) !== job ||
+    execution.hedera_network !== request.network
+  ) {
     return result("conflict", "EXPLORER_EXECUTION_SCOPE_MISMATCH");
   }
   if (body.available === false) return result("verification_material_unavailable", "EXPLORER_STANDARDS_UNAVAILABLE");
   if (body.available !== true || body.contract_version !== "1.0.0") {
-    return result("invalid", "EXPLORER_EXECUTION_CONTRACT_UNSUPPORTED");
+    return result("unavailable", "EXPLORER_EXECUTION_CONTRACT_UNSUPPORTED");
   }
   if (selected) {
     const resultEvidence = record(body.result_evidence);

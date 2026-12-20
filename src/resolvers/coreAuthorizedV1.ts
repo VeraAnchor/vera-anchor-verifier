@@ -15,6 +15,20 @@ const MAX_TEXT = 4096;
 const HASH = /^[0-9a-f]{128}$/i;
 const TOPIC = /^0\.0\.\d+$/;
 const CONSENSUS = /^\d{1,12}\.\d{1,9}$/;
+/** @internal Hedera transaction id, `0.0.n@s.n` or the Mirror `0.0.n-s-n` form. */
+export const HEDERA_TRANSACTION_ID =
+  /^(0\.0\.\d+)[@-](\d{1,12})[.\-](\d{1,9})$/;
+/**
+ * @internal Reason codes for well-formed Core data that contradicts the request.
+ * Every other read failure leaves the evidence unavailable.
+ */
+export const CORE_AUTHORIZED_CONTRADICTION_CODES: ReadonlySet<string> = new Set(
+  [
+    "CORE_AUTHORIZED_LOCATOR_MISMATCH",
+    "CORE_AUTHORIZED_DISCLOSURE_MISMATCH",
+    "CORE_AUTHORIZED_NETWORK_MISMATCH",
+  ],
+);
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -130,12 +144,31 @@ function identifier(value: unknown, name: string): string | null {
   return value;
 }
 
-function requestBody(request: AuthorizedHcsEvidenceV1Request): Readonly<Record<string, unknown>> {
-  if (!request || (request.network !== "mainnet" && request.network !== "testnet")) {
-    throw new TypeError("Authorized HCS evidence requires an explicit Hedera network");
+/** @internal A caller-supplied Hedera transaction id must be well-formed. */
+export function checkedTransactionId(
+  value: string | null,
+  name = "transaction_id",
+): string | null {
+  if (value !== null && !HEDERA_TRANSACTION_ID.test(value))
+    throw new TypeError(`Invalid ${name}`);
+  return value;
+}
+
+function requestBody(
+  request: AuthorizedHcsEvidenceV1Request,
+): Readonly<Record<string, unknown>> {
+  if (
+    !request ||
+    (request.network !== "mainnet" && request.network !== "testnet")
+  ) {
+    throw new TypeError(
+      "Authorized HCS evidence requires an explicit Hedera network",
+    );
   }
   const messageId = identifier(request.message_id, "message_id");
-  const transactionId = identifier(request.transaction_id, "transaction_id");
+  const transactionId = checkedTransactionId(
+    identifier(request.transaction_id, "transaction_id"),
+  );
   if ((messageId === null) === (transactionId === null)) {
     throw new TypeError("Exactly one of message_id or transaction_id is required");
   }
@@ -186,7 +219,12 @@ function validateSuccess(
   request: AuthorizedHcsEvidenceV1Request,
 ): AuthorizedHcsEvidenceV1 {
   const row = object(body);
-  if (row.ok !== true || row.hedera_network !== request.network || row.mode !== "decrypt_only" || row.verified !== null) {
+  if (
+    row.ok !== true ||
+    (row.hedera_network !== "mainnet" && row.hedera_network !== "testnet") ||
+    row.mode !== "decrypt_only" ||
+    row.verified !== null
+  ) {
     throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_INVALID");
   }
 
@@ -210,11 +248,15 @@ function validateSuccess(
 
   const messageId = nullableText(tx.message_id, MAX_IDENTIFIER_BYTES);
   const transactionId = nullableText(tx.transaction_id, MAX_IDENTIFIER_BYTES);
-  if (request.message_id !== undefined && messageId !== request.message_id) {
-    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_LOCATOR_MISMATCH");
+  if (transactionId !== null && !HEDERA_TRANSACTION_ID.test(transactionId)) {
+    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_INVALID");
   }
-  if (request.transaction_id !== undefined && transactionId !== request.transaction_id) {
-    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_LOCATOR_MISMATCH");
+  // A response that omits the requested locator cannot be compared with it.
+  if (
+    (request.message_id !== undefined && messageId === null) ||
+    (request.transaction_id !== undefined && transactionId === null)
+  ) {
+    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_INVALID");
   }
 
   const messageDigest = text(binding.message_sha3_512, 128);
@@ -225,11 +267,8 @@ function validateSuccess(
 
   const includePayload = request.include_decrypted === true;
   const hasPayload = Object.prototype.hasOwnProperty.call(row, "payload");
-  if (includePayload !== hasPayload) {
-    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_DISCLOSURE_MISMATCH");
-  }
 
-  return Object.freeze({
+  const evidence = Object.freeze({
     acquisition: Object.freeze({
       resolver_id: "core.authorized-hcs.v1" as const,
       access_context: "authorized" as const,
@@ -270,13 +309,28 @@ function validateSuccess(
     payload_included: includePayload,
     payload: includePayload ? row.payload : null,
   });
+  // Compared only after the whole response is known to be well-formed.
+  if (
+    (request.message_id !== undefined && messageId !== request.message_id) ||
+    (request.transaction_id !== undefined &&
+      transactionId !== request.transaction_id)
+  ) {
+    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_LOCATOR_MISMATCH");
+  }
+  if (includePayload !== hasPayload) {
+    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_DISCLOSURE_MISMATCH");
+  }
+  if (row.hedera_network !== request.network) {
+    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_NETWORK_MISMATCH");
+  }
+  return evidence;
 }
 
 /** @internal Shared by the Core resolvers. Throws an error carrying a reason `code`. */
 export async function readJsonBounded(response: Response, budget: number): Promise<unknown> {
   const contentType = String(response.headers.get("content-type") ?? "").toLowerCase();
   if (!contentType.includes("application/json")) {
-    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_INVALID");
+    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_NOT_JSON");
   }
   const declared = response.headers.get("content-length");
   if (declared !== null) {
@@ -285,14 +339,26 @@ export async function readJsonBounded(response: Response, budget: number): Promi
       throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_TOO_LARGE");
     }
   }
-  if (!response.body) throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_INVALID");
+  if (!response.body)
+    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_EMPTY");
 
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     while (true) {
-      const next = await reader.read();
+      let next: ReadableStreamReadResult<Uint8Array>;
+      try {
+        next = await reader.read();
+      } catch (error) {
+        // A failure while the body streams is a transport failure, not a malformed body.
+        const name = error instanceof Error ? error.name : "";
+        throw new AuthorizedCoreReadFailure(
+          name === "AbortError" || name === "TimeoutError"
+            ? "CORE_AUTHORIZED_REQUEST_TIMEOUT"
+            : "CORE_AUTHORIZED_REQUEST_UNAVAILABLE",
+        );
+      }
       if (next.done) break;
       size += next.value.byteLength;
       if (size > budget) {
@@ -311,15 +377,32 @@ export async function readJsonBounded(response: Response, budget: number): Promi
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
+  if (size === 0)
+    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_EMPTY");
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
-    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_INVALID");
+    throw new AuthorizedCoreReadFailure("CORE_AUTHORIZED_RESPONSE_UNPARSEABLE");
   }
 }
 
 function failure(status: AuthorizedHcsEvidenceV1Result["status"], reason: string): AuthorizedHcsEvidenceV1Result {
   return Object.freeze({ status, reason_code: reason, evidence: null });
+}
+
+/**
+ * @internal Shared by the Core resolvers. Well-formed data that contradicts the
+ * request is `invalid`; any other read failure leaves the evidence unavailable.
+ */
+export function readFailure(error: unknown): AuthorizedHcsEvidenceV1Result {
+  const code =
+    error instanceof AuthorizedCoreReadFailure
+      ? error.code
+      : "CORE_AUTHORIZED_RESPONSE_INVALID";
+  return failure(
+    CORE_AUTHORIZED_CONTRADICTION_CODES.has(code) ? "invalid" : "unavailable",
+    code,
+  );
 }
 
 /** @internal Shared by the Core resolvers. */
@@ -328,7 +411,8 @@ export function httpFailure(status: number): AuthorizedHcsEvidenceV1Result {
   if (status === 403) return failure("forbidden", "CORE_AUTH_FORBIDDEN");
   if (status === 404) return failure("not_found", "CORE_AUTHORIZED_EVIDENCE_NOT_FOUND");
   if (status === 429) return failure("rate_limited", "CORE_RATE_LIMITED");
-  if (status >= 400 && status < 500) return failure("invalid", "CORE_AUTHORIZED_REQUEST_REJECTED");
+  if (status >= 400 && status < 500)
+    return failure("unavailable", "CORE_AUTHORIZED_REQUEST_REJECTED");
   return failure("unavailable", "CORE_AUTHORIZED_HTTP_UNAVAILABLE");
 }
 
@@ -390,7 +474,6 @@ export async function resolveAuthorizedHcsEvidenceV1(
     const parsed = await readJsonBounded(response, budget);
     return Object.freeze({ status: "resolved", reason_code: null, evidence: validateSuccess(parsed, request) });
   } catch (error) {
-    if (error instanceof AuthorizedCoreReadFailure) return failure("invalid", error.code);
-    return failure("invalid", "CORE_AUTHORIZED_RESPONSE_INVALID");
+    return readFailure(error);
   }
 }

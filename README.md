@@ -34,10 +34,10 @@ See [Verification semantics](docs/verification-semantics.md) and the [Threat mod
 ## Installation
 
 ```sh
-npm install @veraanchor/verifier@0.4.0
+npm install @veraanchor/verifier@0.5.0
 ```
 
-Upgrading from 0.3.x: 0.4.0 changes aggregate labels, reason codes and the authorized Ingest input. See the [Changelog](CHANGELOG.md).
+Upgrading from 0.4.x: 0.5.0 reports malformed, unusable or unavailable evidence as unresolved instead of as a conflict, and changes resolver statuses and reason codes. Saved 0.4.0 reports still validate. See the [Changelog](CHANGELOG.md).
 
 The package is ESM-only. Its one runtime dependency, `@noble/hashes`, provides SHA3-512 in browser builds.
 

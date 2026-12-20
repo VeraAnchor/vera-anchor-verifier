@@ -60,21 +60,21 @@ export function parseDatasetRegistryVersionCreatedV1(
     return result("unavailable", "AUTHORIZED_DATASET_PAYLOAD_UNAVAILABLE");
   }
   const envelope = object(payload);
-  if (!envelope) return result("invalid", "AUTHORIZED_DATASET_PAYLOAD_INVALID");
+  if (!envelope) return result("unavailable", "AUTHORIZED_DATASET_PAYLOAD_INVALID");
 
   if (envelope._type !== TYPE || envelope.event !== EVENT) {
     return result("unsupported", "AUTHORIZED_DATASET_EVENT_UNSUPPORTED");
   }
   const network = envelope.hedera_network;
   if (network !== "mainnet" && network !== "testnet") {
-    return result("invalid", "AUTHORIZED_DATASET_NETWORK_INVALID");
+    return result("unavailable", "AUTHORIZED_DATASET_NETWORK_INVALID");
   }
   if (expectedNetwork !== undefined && network !== expectedNetwork) {
     return result("conflict", "AUTHORIZED_DATASET_NETWORK_MISMATCH");
   }
 
   const body = object(envelope.payload);
-  if (!body) return result("invalid", "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID");
+  if (!body) return result("unavailable", "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID");
 
   const datasetKey = body.dataset_key;
   const version = body.version;
@@ -88,13 +88,13 @@ export function parseDatasetRegistryVersionCreatedV1(
     typeof versionId !== "string" || !UUID.test(versionId) ||
     typeof entityId !== "string" || entityId.length === 0 || entityId.length > MAX_ENTITY_ID ||
     entityId !== `${datasetKey}@${version}`) {
-    return result("invalid", "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID");
+    return result("unavailable", "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID");
   }
 
   const manifestHash = optionalDigest(body.manifest_hash);
   const schemaHash = optionalDigest(body.schema_hash);
   if (manifestHash === undefined || schemaHash === undefined) {
-    return result("invalid", "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID");
+    return result("unavailable", "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID");
   }
 
   return Object.freeze({

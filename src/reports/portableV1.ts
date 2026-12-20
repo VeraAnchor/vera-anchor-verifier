@@ -513,6 +513,16 @@ function context(input: PortableVerificationReportV1Input): {
     }
     if (state === "source_failed")
       requireSourceFailure(result.report, result.relationships);
+    // This release reports malformed public, publication or Mirror responses as
+    // unavailable; an `invalid` resolution is accepted only from saved reports.
+    const publicResolution = object(result.resolution, "public resolution");
+    if (
+      ["public_record", "publication_disclosure", "hedera_mirror"].some(
+        (key) => publicResolution[key] === "invalid",
+      )
+    ) {
+      throw new TypeError("Invalid public resolution");
+    }
     const relationships = relationshipContext(
       result.report,
       result.relationships,
@@ -574,19 +584,14 @@ function context(input: PortableVerificationReportV1Input): {
       ![
         "resolved",
         "unavailable",
-        "invalid",
         "conflict",
         "not_requested",
         "not_resolved",
         "locator_unavailable",
       ].includes(resolution.hedera_mirror) ||
-      ![
-        "resolved",
-        "unavailable",
-        "unsupported",
-        "invalid",
-        "conflict",
-      ].includes(resolution.dataset_registry_event)
+      !["resolved", "unavailable", "unsupported", "conflict"].includes(
+        resolution.dataset_registry_event,
+      )
     ) {
       throw new TypeError("Invalid authorized Dataset resolution");
     }
@@ -661,19 +666,14 @@ function context(input: PortableVerificationReportV1Input): {
       ![
         "resolved",
         "unavailable",
-        "invalid",
         "conflict",
         "not_requested",
         "not_resolved",
         "locator_unavailable",
       ].includes(resolution.hedera_mirror) ||
-      ![
-        "resolved",
-        "unavailable",
-        "unsupported",
-        "invalid",
-        "conflict",
-      ].includes(resolution.ingest_receipt)
+      !["resolved", "unavailable", "unsupported", "conflict"].includes(
+        resolution.ingest_receipt,
+      )
     ) {
       throw new TypeError("Invalid authorized Ingest resolution");
     }

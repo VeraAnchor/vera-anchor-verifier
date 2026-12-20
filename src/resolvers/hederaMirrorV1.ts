@@ -8,8 +8,8 @@ import {
   bytesToBase64,
   compareBytes,
 } from "../internal/bytesV1.js";
-import type { ExplorerPublicationV1 } from "./explorerPublicV1.js";
 import { observeMirrorMessageV1 } from "../triangulation/messageObservationV1.js";
+import type { ExplorerPublicationV1 } from "./explorerPublicV1.js";
 
 const DEFAULT_MIRROR = Object.freeze({
   mainnet: "https://mainnet-public.mirrornode.hedera.com/api/v1",
@@ -225,11 +225,10 @@ function mirrorBase(
   }
   return parsed.toString().replace(/\/$/, "");
 }
-async function read(
-  config: HederaMirrorV1Config,
-  network: HederaNetwork,
-  path: string,
-): Promise<Json | null> {
+function requestBounds(config: HederaMirrorV1Config): {
+  timeout: number;
+  max: number;
+} {
   const timeout = config.timeout_ms ?? 8000;
   const max = config.max_response_bytes ?? DEFAULT_RESPONSE_BYTES;
   if (
@@ -242,6 +241,29 @@ async function read(
   ) {
     throw new TypeError("Invalid Mirror request bounds");
   }
+  return { timeout, max };
+}
+
+/**
+ * @internal Validate caller Mirror configuration before any request is made.
+ * An invalid configuration is a caller error (TypeError), never a verification result.
+ */
+export function checkHederaMirrorV1Config(
+  config: HederaMirrorV1Config | false | undefined,
+  network: HederaNetwork,
+): void {
+  if (config === false) return;
+  const value = config ?? {};
+  requestBounds(value);
+  mirrorBase(value, network);
+}
+
+async function read(
+  config: HederaMirrorV1Config,
+  network: HederaNetwork,
+  path: string,
+): Promise<Json | null> {
+  const { timeout, max } = requestBounds(config);
   const base = mirrorBase(config, network);
   const url = new URL(`${base}/${path}`);
   if (
@@ -392,9 +414,37 @@ function output(
 /**
  * Directly observe an explicitly scoped HCS message on a configured Hedera Mirror.
  * The locator is a claim until resolved; Mirror data is a distinct network
- * observation, not cryptographic consensus authentication.
+ * observation, not cryptographic consensus authentication. A caller-supplied
+ * transaction id that is not a Hedera transaction id, and an invalid Mirror
+ * configuration, throw a TypeError before any request is made.
  */
 export async function resolveHederaMessageV1(
+  config: HederaMirrorV1Config,
+  locator: HederaMessageLocatorV1,
+  subject: VerificationSubject,
+): Promise<HederaMessageObservationV1> {
+  // A caller-supplied transaction id must be well-formed; absent means not requested.
+  const callerTransactionId: unknown = locator?.transaction_id;
+  if (callerTransactionId !== undefined && callerTransactionId !== null) {
+    if (typeof callerTransactionId !== "string") {
+      throw new TypeError("Invalid Hedera transaction identifier");
+    }
+    transactionId(callerTransactionId);
+  }
+  if (
+    locator?.hedera_network === "mainnet" ||
+    locator?.hedera_network === "testnet"
+  ) {
+    checkHederaMirrorV1Config(config, locator.hedera_network);
+  }
+  return observeHederaMessageV1(config, locator, subject);
+}
+
+/**
+ * @internal Observe a message whose locator came from Core or Explorer evidence.
+ * A malformed transaction id in that evidence leaves it unavailable.
+ */
+export async function observeHederaMessageV1(
   config: HederaMirrorV1Config,
   locator: HederaMessageLocatorV1,
   subject: VerificationSubject,
@@ -426,7 +476,11 @@ export async function resolveHederaMessageV1(
     let transaction: string | null = null;
     let txConsensus: string | null = null;
     if (locator.transaction_id) {
-      transaction = transactionId(locator.transaction_id);
+      try {
+        transaction = transactionId(locator.transaction_id);
+      } catch {
+        throw new MirrorReadFailure("MIRROR_REFERENCE_INVALID");
+      }
       const txPath = transaction.replace(/@(\d+)\./, "-$1-");
       const tx = await read(config, network, `transactions/${txPath}`);
       if (!tx) return output("unavailable", "MIRROR_TRANSACTION_NOT_FOUND");
@@ -506,8 +560,6 @@ export async function resolveHederaMessageV1(
       return output("unavailable", error.code);
     if (error instanceof MirrorContradiction)
       return output("conflict", error.code);
-    if (error instanceof TypeError)
-      return output("invalid", "MIRROR_REFERENCE_INVALID");
     throw error;
   }
 }
@@ -520,7 +572,13 @@ export async function resolveHederaPublicationV1(
 ): Promise<HederaPublicationObservationV1> {
   if (!publication)
     return output("unavailable", "MIRROR_MESSAGE_LOCATOR_UNAVAILABLE");
-  return resolveHederaMessageV1(
+  if (
+    publication.hedera_network === "mainnet" ||
+    publication.hedera_network === "testnet"
+  ) {
+    checkHederaMirrorV1Config(config, publication.hedera_network);
+  }
+  return observeHederaMessageV1(
     config,
     {
       hedera_network: publication.hedera_network,
