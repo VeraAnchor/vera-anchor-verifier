@@ -28,8 +28,8 @@
     return out;
   }
   const clone = (value) => JSON.parse(JSON.stringify(value));
-  function stubResponse(status, body) {
-    const bytes = utf8(JSON.stringify(body));
+  function stubResponse(status, body, raw) {
+    const bytes = utf8(raw === undefined ? JSON.stringify(body) : raw);
     let done = false;
     return {
       ok: status >= 200 && status < 300,
@@ -81,6 +81,12 @@
       };
       row.payload_json = withReceiptId(api, receipt);
     }
+    if (setup.committed_receipt === "self_inconsistent") {
+      row.payload_json = { ...clone(chain.committed_receipt), receipt_id: "0".repeat(128) };
+    }
+    if (setup.committed_receipt === "malformed") {
+      row.payload_json = { v: "v1", kind: "ingest_receipt", mode: "register_and_anchor" };
+    }
     if (setup.core_anchor === "invalid_response") delete row.anchor_hash;
 
     let corePayload = clone(chain.envelope);
@@ -127,6 +133,15 @@
           return stubResponse(400, { error: "bad request" });
         if (setup.core_anchor === "forbidden")
           return stubResponse(403, { error: "forbidden" });
+        if (setup.core_anchor === "rejected")
+          return stubResponse(422, { error: "rejected" });
+        if (setup.core_anchor === "unparseable")
+          return stubResponse(200, null, "{not json");
+        if (setup.core_anchor === "other_record")
+          return stubResponse(200, {
+            ok: true,
+            result: { ...row, id: "00000000-0000-4000-8000-000000000000" },
+          });
         return stubResponse(200, { ok: true, result: row });
       }
       if (

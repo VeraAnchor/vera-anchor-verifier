@@ -6,28 +6,25 @@ import type {
   VerificationReport,
 } from "../contracts/verification.js";
 import {
-  verifyIngestV1Receipt,
   type IngestV1ReceiptComputed,
+  verifyIngestV1Receipt,
 } from "../profiles/ingest/v1.js";
 import {
-  resolveAuthorizedHcsObservationsV1,
   type AuthorizedHcsObservationsV1Config,
   type AuthorizedHcsObservationsV1Result,
+  resolveAuthorizedHcsObservationsV1,
 } from "../resolvers/authorizedObservationV1.js";
 import {
-  verifyIngestV1WithIntent,
+  type AuthorizedAnchorRequestV1Result,
+  resolveAuthorizedAnchorRequestV1,
+} from "../resolvers/coreAnchorRequestV1.js";
+import { HEDERA_TRANSACTION_ID } from "../resolvers/coreAuthorizedV1.js";
+import { checkHederaMirrorV1Config } from "../resolvers/hederaMirrorV1.js";
+import {
   type IngestV1IntentInput,
+  verifyIngestV1WithIntent,
 } from "../verification/sourceIntentV1.js";
 import { triangulateAuthorizedHcsV1 } from "./authorizedHcsV1.js";
-import {
-  resolveAuthorizedAnchorRequestV1,
-  type AuthorizedAnchorRequestV1Result,
-} from "../resolvers/coreAnchorRequestV1.js";
-import {
-  evaluateIngestPayloadAnchorV1,
-  type IngestLedgerDecryptV1Input,
-  type IngestPayloadAnchorV1Summary,
-} from "./ingestPayloadAnchorV1.js";
 import {
   compareEvidenceTriangulationV1,
   isContradictionFindingV1,
@@ -35,6 +32,11 @@ import {
   type TriangulationRelationshipPlanV1,
   type TriangulationRelationshipResultV1,
 } from "./compareV1.js";
+import {
+  evaluateIngestPayloadAnchorV1,
+  type IngestLedgerDecryptV1Input,
+  type IngestPayloadAnchorV1Summary,
+} from "./ingestPayloadAnchorV1.js";
 import { authorizedResolutionContradictionV1 } from "./resolutionContradictionV1.js";
 
 export type AuthorizedIngestHcsReferenceV1 =
@@ -443,7 +445,8 @@ function checkedReference(
     (transaction !== undefined &&
       (transaction.length === 0 ||
         transaction.length > 256 ||
-        transaction.trim() !== transaction))
+        transaction.trim() !== transaction ||
+        !HEDERA_TRANSACTION_ID.test(transaction)))
   ) {
     throw new TypeError(
       "Authorized Ingest triangulation requires exactly one bounded HCS reference",
@@ -484,6 +487,12 @@ export async function triangulateAuthorizedIngestV1(
     );
   }
   const anchorRef = checkedAnchorRequest(input.anchor_request);
+  // Caller input and configuration are checked before any request.
+  const callerReference =
+    input.hcs_reference !== undefined
+      ? checkedReference(input.hcs_reference)
+      : undefined;
+  checkHederaMirrorV1Config(config.mirror, network);
   const {
     hcs_reference: _reference,
     anchor_request: _anchor,
@@ -502,8 +511,8 @@ export async function triangulateAuthorizedIngestV1(
     });
   const row = anchor.status === "resolved" ? anchor.anchor_request : null;
   const reference: AuthorizedIngestHcsReferenceV1 | null =
-    input.hcs_reference !== undefined
-      ? checkedReference(input.hcs_reference)
+    callerReference !== undefined
+      ? callerReference
       : row?.hcs_transaction_id
         ? Object.freeze({ transaction_id: row.hcs_transaction_id })
         : row?.hcs_message_id
@@ -529,7 +538,7 @@ export async function triangulateAuthorizedIngestV1(
   // The committed receipt is Core's stored anchor payload; the HCS message carries the anchor envelope.
   const payload = row?.payload_json_present ? row.payload_json : null;
   const profiled = parseAuthorizedIngestReceiptV1(payload, network);
-  // A committed receipt that cannot be parsed is a source failure, reported by the payload-anchor checks.
+  // A committed receipt that cannot be parsed is unusable evidence, reported by the payload-anchor checks as indeterminate.
   const parsed: AuthorizedIngestReceiptV1Result =
     profiled.status === "invalid"
       ? receiptResult("unavailable", "AUTHORIZED_INGEST_RECEIPT_INVALID")

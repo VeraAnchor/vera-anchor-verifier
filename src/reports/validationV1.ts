@@ -16,6 +16,10 @@ import {
   publicResolutionContradictionV1,
 } from "../triangulation/resolutionContradictionV1.js";
 import {
+  isContradictionFindingV1,
+  isSourceFailureFindingV1,
+} from "../triangulation/compareV1.js";
+import {
   checkIngestPayloadAnchorContextV1,
   hasIngestPayloadAnchorFindingsV1,
 } from "./ingestPayloadAnchorContextV1.js";
@@ -454,17 +458,76 @@ function relationships(
   return entries;
 }
 
-// A failed triangulation.* finding records a contradiction between independent
-// observations; any other failed finding is a local source-check failure.
+/**
+ * Failed findings that earlier releases recorded for malformed or unavailable
+ * evidence. This release reports the same reason codes as indeterminate. Saved
+ * reports that carry them stay valid, but these findings are neither a
+ * contradiction nor a source failure.
+ */
+const UNUSABLE_EVIDENCE_FAILURES: Readonly<
+  Record<string, ReadonlySet<string>>
+> = Object.freeze({
+  "triangulation.authorized_dataset.registry_event_profile": new Set([
+    "AUTHORIZED_DATASET_PAYLOAD_INVALID",
+    "AUTHORIZED_DATASET_NETWORK_INVALID",
+    "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID",
+  ]),
+  // Releases before 0.5.0 recorded a receipt that does not parse as `invalid`.
+  "triangulation.authorized_ingest.receipt_profile": new Set([
+    "AUTHORIZED_INGEST_RECEIPT_INVALID",
+  ]),
+  "ingest.payload_anchor.committed_receipt": new Set([
+    "CORE_ANCHOR_REQUEST_RESPONSE_INVALID",
+    "CORE_AUTHORIZED_RESPONSE_INVALID",
+    "CORE_AUTHORIZED_RESPONSE_TOO_LARGE",
+    "CORE_AUTHORIZED_REQUEST_REJECTED",
+    "INGEST_COMMITTED_RECEIPT_MISSING",
+    "INGEST_COMMITTED_RECEIPT_INVALID",
+  ]),
+});
+
+/** Internal: a saved failed finding that this release reads as unusable evidence. */
+export function isUnusableEvidenceFailureV1(
+  f: VerificationReport["findings"][number],
+): boolean {
+  return (
+    f.outcome === "fail" &&
+    UNUSABLE_EVIDENCE_FAILURES[f.check_id]?.has(f.reason_code ?? "") === true
+  );
+}
+
+// The current rule: a failed triangulation.* finding (or a contradicting Core anchor
+// row) records a contradiction; any other failed finding is a local source-check failure.
 function contradictionFinding(report: VerificationReport): boolean {
   return report.findings.some(
-    (f) => f.outcome === "fail" && f.check_id.startsWith("triangulation."),
+    (f) => isContradictionFindingV1(f) && !isUnusableEvidenceFailureV1(f),
   );
 }
 
 function sourceFailureFinding(report: VerificationReport): boolean {
   return report.findings.some(
-    (f) => f.outcome === "fail" && !f.check_id.startsWith("triangulation."),
+    (f) => isSourceFailureFindingV1(f) && !isUnusableEvidenceFailureV1(f),
+  );
+}
+
+/** Whether the report carries a failure that only an earlier rule counted. */
+function legacyFindingRule(report: VerificationReport): boolean {
+  return report.findings.some(
+    (f) =>
+      isUnusableEvidenceFailureV1(f) ||
+      (isContradictionFindingV1(f) && !f.check_id.startsWith("triangulation.")),
+  );
+}
+
+/** The 0.4.0 rule: only a failed triangulation.* finding is a contradiction. */
+function sourceFailedUnderEarlierRule(report: VerificationReport): boolean {
+  return (
+    !report.findings.some(
+      (f) => f.outcome === "fail" && f.check_id.startsWith("triangulation."),
+    ) &&
+    report.findings.some(
+      (f) => f.outcome === "fail" && !f.check_id.startsWith("triangulation."),
+    )
   );
 }
 
@@ -504,11 +567,12 @@ function consistency(
   ) {
     throw new TypeError("Incomplete triangulation cannot be consistent");
   }
+  // A saved source_failed label stays valid when the current or the earlier rule supports it.
   if (
     state === "source_failed" &&
     (rels.some((rel) => object(rel, "relationship").status === "conflict") ||
-      contradictionFinding(report) ||
-      !sourceFailureFinding(report))
+      ((contradictionFinding(report) || !sourceFailureFinding(report)) &&
+        !sourceFailedUnderEarlierRule(report)))
   ) {
     throw new TypeError("Inconsistent source failure aggregate");
   }
@@ -519,9 +583,8 @@ function consistency(
  * Accepted aggregates: contradiction outranks a source failure, which outranks
  * unavailable evidence. consistent keeps its earlier acceptance; incomplete is
  * also accepted while a required source check is present and not established.
- * An invalid Core or Mirror resolution is a contradiction since 0.4.0; the label
- * the earlier rule gave it stays accepted, read as conflict. The first entry is
- * the current label.
+ * An invalid authorized Core read is a contradiction; the label an earlier rule
+ * gave it stays accepted, read as conflict. The first entry is the current label.
  */
 function authorizedAggregates(
   report: VerificationReport,
@@ -529,12 +592,45 @@ function authorizedAggregates(
   complete: boolean,
   legacySourceConflict: boolean,
   invalidResolution = false,
+  unusableResolution = false,
+): readonly string[] {
+  const current = currentAuthorizedAggregates(
+    report,
+    contradiction,
+    complete,
+    legacySourceConflict,
+    invalidResolution,
+  );
+  // Earlier releases labelled a Mirror or profile `invalid` resolution, a failed check
+  // on unusable evidence, or (before the anchor-row rule) a contradicting anchor row
+  // conflict or source_failed. Those labels stay accepted; the current label comes first.
+  if (!unusableResolution && !legacyFindingRule(report)) return current;
+  return [
+    ...current,
+    ...["conflict", "source_failed"].filter(
+      (label) => !current.includes(label),
+    ),
+  ];
+}
+
+function currentAuthorizedAggregates(
+  report: VerificationReport,
+  contradiction: boolean,
+  complete: boolean,
+  legacySourceConflict: boolean,
+  invalidResolution: boolean,
 ): readonly string[] {
   if (contradiction || contradictionFinding(report)) return ["conflict"];
   if (invalidResolution) {
     return [
       "conflict",
-      ...authorizedAggregates(report, false, complete, legacySourceConflict),
+      ...currentAuthorizedAggregates(
+        report,
+        false,
+        complete,
+        legacySourceConflict,
+        false,
+      ),
     ];
   }
   if (sourceFailureFinding(report)) {
@@ -553,10 +649,10 @@ function authorizedAggregates(
 }
 
 /**
- * The aggregate the current rules give a public or execution report. It differs
- * from the recorded label only in the stricter direction: a contradiction is
- * conflict, a source failure is source_failed, and consistent with a required
- * source check present but not established is incomplete.
+ * The aggregate the current rules give a public or execution report: a
+ * contradiction is conflict, a source failure is source_failed, consistent with a
+ * required source check present but not established is incomplete, and a conflict
+ * label that rests only on malformed or unavailable evidence is incomplete.
  */
 function currentTriangulationAggregate(
   report: VerificationReport,
@@ -572,6 +668,9 @@ function currentTriangulationAggregate(
   )
     return "conflict";
   if (sourceFailureFinding(report)) return "source_failed";
+  // A conflict label with no contradiction under the current rule rests on malformed
+  // or unavailable evidence: it is read as incomplete.
+  if (recorded === "conflict") return "incomplete";
   return recorded === "consistent" && sourceNotEstablished(report)
     ? "incomplete"
     : recorded;
@@ -864,10 +963,9 @@ function context(
     const relationshipConflict = rels.some(
       (entry) => object(entry, "relationship").status === "conflict",
     );
+    // Mirror and profile `invalid` were only ever recorded for malformed input.
     const resolutionConflict =
-      mirrorStatus === "conflict" ||
-      eventStatus === "invalid" ||
-      eventStatus === "conflict";
+      mirrorStatus === "conflict" || eventStatus === "conflict";
     const complete =
       coreStatus === "resolved" &&
       mirrorStatus === "resolved" &&
@@ -881,6 +979,7 @@ function context(
       complete,
       true,
       authorizedResolutionContradictionV1(resolution, eventStatus),
+      mirrorStatus === "invalid" || eventStatus === "invalid",
     );
     if (!accepted.includes(state))
       throw new TypeError("Inconsistent authorized Dataset aggregate");
@@ -969,10 +1068,9 @@ function context(
     const relationshipConflict = rels.some(
       (entry) => object(entry, "relationship").status === "conflict",
     );
+    // Mirror and profile `invalid` were only ever recorded for malformed input.
     const resolutionConflict =
-      mirrorStatus === "conflict" ||
-      receiptStatus === "invalid" ||
-      receiptStatus === "conflict";
+      mirrorStatus === "conflict" || receiptStatus === "conflict";
     const complete =
       coreStatus === "resolved" &&
       mirrorStatus === "resolved" &&
@@ -988,6 +1086,7 @@ function context(
       complete,
       false,
       authorizedResolutionContradictionV1(resolution, receiptStatus),
+      mirrorStatus === "invalid" || receiptStatus === "invalid",
     );
     if (!accepted.includes(state))
       throw new TypeError("Inconsistent authorized Ingest aggregate");

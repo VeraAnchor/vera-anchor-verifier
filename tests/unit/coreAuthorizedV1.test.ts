@@ -103,18 +103,20 @@ describe("authorized Core HCS resolver v1", () => {
   });
 
   it("fails closed on network, locator, or decrypt-only contract drift", async () => {
+    // A well-formed response for another network or locator contradicts the request;
+    // a response outside the decrypt-only contract is malformed and leaves it unavailable.
     const examples = [
-      success({ hedera_network: "mainnet" }),
-      success({ tx: { ...(success().tx as Record<string, unknown>), message_id: "6@0.0.12345" } }),
-      success({ mode: "decrypt_and_verify", verified: true, hash: { expected: HASH, computed: HASH, match: true } }),
-    ];
-    for (const example of examples) {
+      [success({ hedera_network: "mainnet" }), "invalid", "CORE_AUTHORIZED_NETWORK_MISMATCH"],
+      [success({ tx: { ...(success().tx as Record<string, unknown>), message_id: "6@0.0.12345" } }), "invalid", "CORE_AUTHORIZED_LOCATOR_MISMATCH"],
+      [success({ mode: "decrypt_and_verify", verified: true, hash: { expected: HASH, computed: HASH, match: true } }), "unavailable", "CORE_AUTHORIZED_RESPONSE_INVALID"],
+    ] as const;
+    for (const [example, status, code] of examples) {
       const out = await resolveAuthorizedHcsEvidenceV1({
         base_url: CORE,
         auth_provider: createStaticBearerAuthProviderV1("test-api-key"),
         fetch_impl: vi.fn(async () => response(example)) as typeof fetch,
       }, { network: NETWORK, message_id: MESSAGE_ID, include_decrypted: true });
-      expect(out.status).toBe("invalid");
+      expect([out.status, out.reason_code]).toEqual([status, code]);
       expect(out.evidence).toBeNull();
     }
   });
@@ -197,7 +199,7 @@ describe("authorized Core HCS resolver v1", () => {
       auth_provider: safe,
       fetch_impl: fetchImpl,
     }, { network: NETWORK, message_id: MESSAGE_ID });
-    expect(out.status).toBe("invalid");
+    expect(out.status).toBe("unavailable");
     expect(out.reason_code).toBe("CORE_AUTHORIZED_RESPONSE_TOO_LARGE");
   });
 });

@@ -10,9 +10,14 @@ import {
   type ExplorerPublicRecordV1,
   type ExplorerPublicationV1,
 } from "./explorerPublicV1.js";
-import { readExplorerPublicV1, type ExplorerPublicTransportV1 } from "./explorerTransportV1.js";
+import { HEDERA_TRANSACTION_ID } from "./coreAuthorizedV1.js";
+import {
+  readExplorerPublicV1,
+  type ExplorerPublicTransportV1,
+} from "./explorerTransportV1.js";
 
 const HASH = /^[0-9a-f]{128}$/i;
+const TOPIC = /^0\.0\.\d+$/;
 const MAX_RECEIPT_BYTES = 128 * 1024;
 const SCHEMA = "va:explorer_publication_receipt:v1";
 
@@ -36,6 +41,19 @@ function text(value: unknown, max = 512): string | null {
   if (value === undefined || value === null || value === "") return null;
   return typeof value === "string" && value.trim().length > 0 && value.length <= max ? value.trim() : null;
 }
+/** A returned identifier: null when absent, false when malformed, else the well-formed value. */
+function returnedId(
+  value: unknown,
+  max: number,
+  pattern?: RegExp,
+): string | null | false {
+  if (value === undefined || value === null || value === "") return null;
+  const normalized = text(value, max);
+  return normalized !== null &&
+    (pattern === undefined || pattern.test(normalized))
+    ? normalized
+    : false;
+}
 function digest(value: unknown): string | null {
   const normalized = text(value, 128);
   return normalized && HASH.test(normalized) ? normalized.toLowerCase() : null;
@@ -58,7 +76,11 @@ function optionalNumber(value: unknown): number | null {
   return value;
 }
 
-function publicReceipt(payload: unknown, claim: ExplorerPublicationV1): Json | null {
+/** The receipt, null when malformed, or "mismatch" for a well-formed receipt of another entity. */
+function publicReceipt(
+  payload: unknown,
+  claim: ExplorerPublicationV1,
+): Json | null | "mismatch" {
   let raw = payload;
   if (typeof payload === "string") {
     if (new TextEncoder().encode(payload).byteLength > MAX_RECEIPT_BYTES) return null;
@@ -67,14 +89,30 @@ function publicReceipt(payload: unknown, claim: ExplorerPublicationV1): Json | n
   const receipt = record(raw);
   if (!receipt) return null;
   try {
-    if (new TextEncoder().encode(JSON.stringify(receipt)).byteLength > MAX_RECEIPT_BYTES) return null;
-  } catch { return null; }
-  if (receipt.schema !== SCHEMA || receipt.event_type !== "published" ||
-    receipt.entity_kind !== claim.entity_kind || receipt.entity_id !== claim.entity_id ||
-    receipt.visibility !== "public" || receipt.event_version !== 1) {
+    if (
+      new TextEncoder().encode(JSON.stringify(receipt)).byteLength >
+      MAX_RECEIPT_BYTES
+    )
+      return null;
+  } catch {
+    return null;
+  }
+  if (
+    receipt.schema !== SCHEMA ||
+    receipt.event_type !== "published" ||
+    receipt.visibility !== "public" ||
+    receipt.event_version !== 1 ||
+    typeof receipt.entity_kind !== "string" ||
+    typeof receipt.entity_id !== "string"
+  ) {
     return null;
   }
   if (receipt.proof !== undefined && !record(receipt.proof)) return null;
+  if (
+    receipt.entity_kind !== claim.entity_kind ||
+    receipt.entity_id !== claim.entity_id
+  )
+    return "mismatch";
   return receipt;
 }
 
@@ -94,10 +132,14 @@ async function resolveExplorerPublicationV1(
     return result("unavailable", "PUBLICATION_ANCHOR_UNAVAILABLE");
   }
   const locator = publicRecord.publication;
-  if (locator.hedera_network !== publicRecord.observation.subject.hedera_network ||
-    !locator.entity_id || !locator.entity_kind ||
-    (!locator.transaction_id && !locator.message_id)) {
-    return result("invalid", "PUBLICATION_REFERENCE_INVALID");
+  if (
+    locator.hedera_network !==
+      publicRecord.observation.subject.hedera_network ||
+    !locator.entity_id ||
+    !locator.entity_kind ||
+    (!locator.transaction_id && !locator.message_id)
+  ) {
+    return result("unavailable", "PUBLICATION_REFERENCE_INVALID");
   }
   const body = {
     hedera_network: locator.hedera_network,
@@ -105,35 +147,66 @@ async function resolveExplorerPublicationV1(
     include_decrypted: true,
     ...(locator.transaction_id ? { transaction_id: locator.transaction_id } : { message_id: locator.message_id }),
   };
-  const read = await readExplorerPublicV1(config, "/v1/hcs/verify-decrypt", locator.hedera_network, body);
+  const read = await readExplorerPublicV1(
+    config,
+    "/v1/hcs/verify-decrypt",
+    locator.hedera_network,
+    body,
+  );
+  if (read.status === "conflict")
+    return result("conflict", read.reason_code ?? "EXPLORER_NETWORK_MISMATCH");
   if (read.status !== "ok") {
     return result("unavailable", read.reason_code ?? "PUBLICATION_DECRYPT_UNAVAILABLE");
   }
   const response = record(read.body);
-  if (!response) return result("invalid", "PUBLICATION_DECRYPT_RESPONSE_INVALID");
-  if (response.hedera_network !== locator.hedera_network) {
-    return result("conflict", "PUBLICATION_NETWORK_MISMATCH");
+  if (!response)
+    return result("unavailable", "PUBLICATION_DECRYPT_RESPONSE_INVALID");
+  if (
+    response.hedera_network !== "mainnet" &&
+    response.hedera_network !== "testnet"
+  ) {
+    return result("unavailable", "PUBLICATION_DECRYPT_RESPONSE_INVALID");
   }
   const tx = record(response.tx);
   const topic = record(response.topic);
-  if (locator.transaction_id && text(tx?.transaction_id, 256) !== locator.transaction_id) {
-    return result(!tx?.transaction_id ? "invalid" : "conflict", "PUBLICATION_TRANSACTION_MISMATCH");
+  const transactionId = returnedId(
+    tx?.transaction_id,
+    256,
+    HEDERA_TRANSACTION_ID,
+  );
+  const topicId = returnedId(topic?.topic_id, 64, TOPIC);
+  // Only well-formed identifiers are compared; a malformed one leaves the disclosure unavailable.
+  if (transactionId === false || topicId === false) {
+    return result("unavailable", "PUBLICATION_DECRYPT_RESPONSE_INVALID");
+  }
+  if (response.hedera_network !== locator.hedera_network) {
+    return result("conflict", "PUBLICATION_NETWORK_MISMATCH");
+  }
+  if (locator.transaction_id && transactionId !== locator.transaction_id) {
+    return transactionId === null
+      ? result("unavailable", "PUBLICATION_TRANSACTION_ID_MISSING")
+      : result("conflict", "PUBLICATION_TRANSACTION_MISMATCH");
   }
   if (locator.message_id && !tx?.message_id && !locator.transaction_id) {
     return result("unavailable", "PUBLICATION_MESSAGE_REFERENCE_UNAVAILABLE");
   }
   if (locator.message_id) {
-    const returnedId = text(tx?.message_id, 256);
-    if (returnedId && returnedId !== locator.message_id &&
-      returnedId !== `${locator.topic_id}@${locator.sequence_number}`) {
+    const returnedMessageId = text(tx?.message_id, 256);
+    if (
+      returnedMessageId &&
+      returnedMessageId !== locator.message_id &&
+      returnedMessageId !== `${locator.topic_id}@${locator.sequence_number}`
+    ) {
       return result("conflict", "PUBLICATION_MESSAGE_MISMATCH");
     }
-    if (!returnedId && !locator.transaction_id) {
-      return result("invalid", "PUBLICATION_MESSAGE_UNAVAILABLE");
+    if (!returnedMessageId && !locator.transaction_id) {
+      return result("unavailable", "PUBLICATION_MESSAGE_UNAVAILABLE");
     }
   }
-  if (locator.topic_id && text(topic?.topic_id, 64) !== locator.topic_id) {
-    return result(!topic?.topic_id ? "invalid" : "conflict", "PUBLICATION_TOPIC_MISMATCH");
+  if (locator.topic_id && topicId !== locator.topic_id) {
+    return topicId === null
+      ? result("unavailable", "PUBLICATION_TOPIC_ID_MISSING")
+      : result("conflict", "PUBLICATION_TOPIC_MISMATCH");
   }
   const hash = record(response.hash);
   if (hash?.match === false || response.verified === false) {
@@ -148,7 +221,9 @@ async function resolveExplorerPublicationV1(
     return result("unsupported", "PUBLICATION_RECEIPT_UNSUPPORTED_SCHEMA");
   }
   const receipt = publicReceipt(response.payload, locator);
-  if (!receipt) return result("invalid", "PUBLICATION_RECEIPT_INVALID");
+  if (!receipt) return result("unavailable", "PUBLICATION_RECEIPT_INVALID");
+  if (receipt === "mismatch")
+    return result("conflict", "PUBLICATION_RECEIPT_ENTITY_MISMATCH");
   try {
     const proof = record(receipt.proof) ?? {};
     const facts: VerificationFact[] = [
@@ -182,7 +257,7 @@ async function resolveExplorerPublicationV1(
     });
     return { status: "resolved", reason_code: null, receipt_observation: disclosure, message_binding_observation: binding };
   } catch {
-    return result("invalid", "PUBLICATION_RECEIPT_INVALID");
+    return result("unavailable", "PUBLICATION_RECEIPT_INVALID");
   }
 }
 

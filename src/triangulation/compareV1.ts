@@ -196,14 +196,29 @@ function compareFacts(
   return { outcome: matches ? "pass" : "fail", reason: matches ? null : "FACT_MISMATCH" };
 }
 
-/** Failed triangulation findings record contradictions between independent observations. */
+/** Reason codes of a well-formed Core anchor request row that contradicts the requested record. */
+export const INGEST_ANCHOR_CONTRADICTION_CODES: ReadonlySet<string> = new Set([
+  "CORE_ANCHOR_REQUEST_LOCATOR_MISMATCH",
+  "CORE_ANCHOR_REQUEST_NETWORK_MISMATCH",
+]);
+
+function anchorContradiction(finding: VerificationFinding): boolean {
+  return finding.check_id === "ingest.payload_anchor.committed_receipt" &&
+    INGEST_ANCHOR_CONTRADICTION_CODES.has(finding.reason_code ?? "");
+}
+
+/**
+ * Failed triangulation findings record contradictions between independent observations,
+ * as does a failed committed-receipt check whose Core anchor row contradicts the record.
+ */
 export function isContradictionFindingV1(finding: VerificationFinding): boolean {
-  return finding.outcome === "fail" && finding.check_id.startsWith("triangulation.");
+  return finding.outcome === "fail" &&
+    (finding.check_id.startsWith("triangulation.") || anchorContradiction(finding));
 }
 
 /** Any other failed finding is a local source-verification failure. */
 export function isSourceFailureFindingV1(finding: VerificationFinding): boolean {
-  return finding.outcome === "fail" && !finding.check_id.startsWith("triangulation.");
+  return finding.outcome === "fail" && !isContradictionFindingV1(finding);
 }
 
 function aggregate(results: readonly TriangulationFactResultV1[]): TriangulationRelationshipResultV1["status"] {

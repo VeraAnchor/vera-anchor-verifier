@@ -399,7 +399,11 @@ export async function evaluateIngestPayloadAnchorV1(
   let committedStatus: IngestPayloadAnchorV1Summary["committed_receipt"] =
     "unavailable";
   let committed: unknown = null;
+  // Only a JSON payload that is not an object yields a not-computable commitment without a receipt.
+  let notObjectPayload = false;
   if (input.anchor.status !== "resolved" || !row) {
+    // The anchor resolver is `invalid` only for a well-formed row that contradicts the
+    // requested record (a contradiction); anything else leaves the receipt unavailable.
     findings.push(
       finding(
         C.committed_receipt,
@@ -421,9 +425,13 @@ export async function evaluateIngestPayloadAnchorV1(
       ),
     );
   } else if (!row.payload_json_present) {
-    committedStatus = "invalid";
+    // Core withholds or lacks the stored receipt: unavailable, not a failure.
     findings.push(
-      finding(C.committed_receipt, "fail", "INGEST_COMMITTED_RECEIPT_MISSING"),
+      finding(
+        C.committed_receipt,
+        "indeterminate",
+        "INGEST_COMMITTED_RECEIPT_MISSING",
+      ),
     );
   } else if (
     !row.payload_json ||
@@ -432,6 +440,7 @@ export async function evaluateIngestPayloadAnchorV1(
   ) {
     // A committed payload that is JSON but not an object cannot be a receipt: not computable.
     committedStatus = "unavailable";
+    notObjectPayload = true;
     findings.push(
       finding(
         C.committed_receipt,
@@ -440,9 +449,13 @@ export async function evaluateIngestPayloadAnchorV1(
       ),
     );
   } else if (input.committed_profile === "invalid") {
-    committedStatus = "invalid";
+    // A malformed receipt served by Core is unusable evidence, never a failure.
     findings.push(
-      finding(C.committed_receipt, "fail", "INGEST_COMMITTED_RECEIPT_INVALID"),
+      finding(
+        C.committed_receipt,
+        "indeterminate",
+        "INGEST_COMMITTED_RECEIPT_INVALID",
+      ),
     );
   } else if (input.committed_profile === "unsupported") {
     committedStatus = "unsupported";
@@ -463,7 +476,7 @@ export async function evaluateIngestPayloadAnchorV1(
   const commitment =
     committedStatus === "resolved"
       ? computeCorePayloadCommitmentV1(committed)
-      : row && row.payload_json_present && committedStatus === "unavailable"
+      : row && notObjectPayload
         ? computeCorePayloadCommitmentV1(row.payload_json)
         : null;
   const computed = commitment?.status === "computed" ? commitment : null;

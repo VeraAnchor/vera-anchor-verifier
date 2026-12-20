@@ -199,10 +199,11 @@ describe("authorized Dataset v1 profile", () => {
     vi.mocked(resolveAuthorizedHcsObservationsV1).mockResolvedValue(resolution(malformed));
 
     const out = await triangulateAuthorizedDatasetV1({ core: CORE }, input);
-    expect(out.consistency).toBe("conflict");
-    expect(out.resolution.dataset_registry_event).toBe("invalid");
+    // A malformed event is unusable evidence: unestablished, never a contradiction.
+    expect(out.consistency).toBe("incomplete");
+    expect(out.resolution.dataset_registry_event).toBe("unavailable");
     expect(out.report.findings.find((entry) => entry.check_id === "triangulation.authorized_dataset.registry_event_profile")).toMatchObject({
-      outcome: "fail",
+      outcome: "indeterminate",
       reason_code: "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID",
     });
   });

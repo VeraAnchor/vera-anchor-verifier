@@ -1,25 +1,29 @@
 /**
- * Resolution states that contradict the evidence. Since 0.4.0 the triangulation
- * aggregate is `conflict` for each of them, in the builders, in validation's
- * current interpretation and in policy alike. An `invalid` public record,
- * publication disclosure or authorized Core read is evidence that cannot describe
- * the requested subject. The message Mirror resolver reports a malformed or failed
- * response as `unavailable`, never `invalid`; its `invalid` means the evidence's own
- * transaction reference is malformed, and its `conflict` means well-formed Mirror
- * data contradicts the evidence.
+ * Resolution states that contradict the evidence. Only well-formed evidence that
+ * contradicts the request or another observation is a contradiction; malformed,
+ * unusable or unavailable evidence never is. The builders, validation's current
+ * interpretation and policy all use these predicates.
+ *
+ * - The message Mirror resolver and the Dataset and Ingest profiles report malformed
+ *   input as `unavailable`; their `conflict` is a contradiction. A saved report that
+ *   records Mirror or profile `invalid` was built from malformed input.
+ * - An authorized Core read is `invalid` only for a locator, disclosure or network
+ *   mismatch. A saved report does not record why, so `invalid` stays a contradiction.
+ * - The Explorer resolvers report malformed responses as `unavailable`. A saved public
+ *   `invalid` cannot be told apart from a mismatch, so it stays a contradiction.
  * @internal
  */
-const contradicts = (status: unknown) =>
-  status === "conflict" || status === "invalid";
 
 /** @internal Public triangulation: public record, publication disclosure or Mirror. */
 export function publicResolutionContradictionV1(
   resolution: Readonly<Record<string, unknown>>,
 ): boolean {
   return (
-    contradicts(resolution.public_record) ||
-    contradicts(resolution.publication_disclosure) ||
-    contradicts(resolution.hedera_mirror)
+    resolution.public_record === "conflict" ||
+    resolution.public_record === "invalid" ||
+    resolution.publication_disclosure === "conflict" ||
+    resolution.publication_disclosure === "invalid" ||
+    resolution.hedera_mirror === "conflict"
   );
 }
 
@@ -30,8 +34,8 @@ export function authorizedResolutionContradictionV1(
 ): boolean {
   return (
     resolution.authorized_core === "invalid" ||
-    contradicts(resolution.hedera_mirror) ||
-    contradicts(profileStatus)
+    resolution.hedera_mirror === "conflict" ||
+    profileStatus === "conflict"
   );
 }
 

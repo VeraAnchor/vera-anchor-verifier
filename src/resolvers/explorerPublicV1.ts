@@ -52,6 +52,14 @@ function string(value: unknown, max = MAX_VALUE): string | null {
   return value.trim();
 }
 
+/** A returned identity: null when absent; throws when it is not a well-formed identity. */
+function identity(value: unknown, pattern: RegExp): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string" || !pattern.test(value))
+    throw new TypeError("Invalid Explorer public identity");
+  return value;
+}
+
 function hash(value: unknown): string | null {
   const s = string(value, 128);
   if (!s) return null;
@@ -139,8 +147,12 @@ function publication(
   });
 }
 
-function requiredNetwork(row: Json, network: HederaNetwork): void {
-  if (row.hedera_network !== network) throw new TypeError("Explorer public record network mismatch");
+/** A record for the other Hedera network contradicts the request; a missing or malformed network is unusable. */
+function networkMismatch(row: Json, network: HederaNetwork): boolean {
+  if (row.hedera_network !== "mainnet" && row.hedera_network !== "testnet") {
+    throw new TypeError("Explorer public record network is malformed");
+  }
+  return row.hedera_network !== network;
 }
 
 function materialize(
@@ -179,23 +191,38 @@ export async function resolveExplorerDatasetV1(
   if (read.status !== "ok") return outcome(read.status, read.reason_code);
   try {
     const row = record(read.body);
-    requiredNetwork(row, request.network);
-    if (row.dataset_key == null) return outcome("unavailable", "PUBLIC_DATASET_KEY_UNAVAILABLE");
-    if (row.dataset_key !== request.dataset_key) return outcome("conflict", "PUBLIC_DATASET_KEY_MISMATCH");
+    const otherNetwork = networkMismatch(row, request.network);
+    const datasetKey = identity(row.dataset_key, KEY);
+    if (datasetKey === null)
+      return outcome("unavailable", "PUBLIC_DATASET_KEY_UNAVAILABLE");
     const versionId = string(row.dataset_version_id, 128);
     const datasetId = string(row.dataset_id, 128);
     const version = publication(row, "publication_version_", "dataset_version", versionId, request.network);
     const dataset = publication(row, "publication_dataset_", "dataset", datasetId, request.network);
     const selected = version ?? dataset;
-    return materialize({ kind: "dataset", id: request.dataset_key, hedera_network: request.network }, "dataset.public_record", [
-      available("dataset_key", request.dataset_key),
-      available("dataset_fingerprint", hash(row.dataset_fingerprint)),
-      available("dataset.manifest_hash", hash(row.manifest_hash)),
-      available("dataset.version_id", versionId),
-      available("dataset.dataset_id", datasetId),
-    ], selected);
+    const resolved = materialize(
+      {
+        kind: "dataset",
+        id: request.dataset_key,
+        hedera_network: request.network,
+      },
+      "dataset.public_record",
+      [
+        available("dataset_key", request.dataset_key),
+        available("dataset_fingerprint", hash(row.dataset_fingerprint)),
+        available("dataset.manifest_hash", hash(row.manifest_hash)),
+        available("dataset.version_id", versionId),
+        available("dataset.dataset_id", datasetId),
+      ],
+      selected,
+    );
+    // Compared only after the whole record is known to be well-formed.
+    if (otherNetwork) return outcome("conflict", "PUBLIC_NETWORK_MISMATCH");
+    if (datasetKey !== request.dataset_key)
+      return outcome("conflict", "PUBLIC_DATASET_KEY_MISMATCH");
+    return resolved;
   } catch {
-    return outcome("invalid", "PUBLIC_DATASET_RESPONSE_INVALID");
+    return outcome("unavailable", "PUBLIC_DATASET_RESPONSE_INVALID");
   }
 }
 
@@ -210,24 +237,48 @@ export async function resolveExplorerIngestV1(
   if (read.status !== "ok") return outcome(read.status, read.reason_code);
   try {
     const row = record(read.body);
-    requiredNetwork(row, request.network);
-    if (row.anchor_request_id == null) return outcome("unavailable", "PUBLIC_ANCHOR_ID_UNAVAILABLE");
-    if (row.anchor_request_id !== request.anchor_request_id) return outcome("conflict", "PUBLIC_ANCHOR_ID_MISMATCH");
-    if (row.ingest_object_key == null) return outcome("unavailable", "PUBLIC_INGEST_OBJECT_UNAVAILABLE");
-    if (row.ingest_object_key !== request.ingest_object_key) return outcome("conflict", "PUBLIC_INGEST_OBJECT_MISMATCH");
-    const pub = publication(row, "publication_anchor_", "merkle_anchor", request.anchor_request_id, request.network);
-    return materialize({ kind: "ingest", id: request.ingest_object_key, hedera_network: request.network }, "ingest.public_record", [
-      available("ingest.object_key", request.ingest_object_key),
-      available("fingerprint", hash(row.ingest_fingerprint)),
-      available("bundle_digest", hash(row.ingest_bundle_digest)),
-      available("ingest.merkle_root", hash(row.ingest_merkle_root)),
-      available("ingest.total_bytes", count(row.ingest_total_bytes)),
-      available("merkle.anchor_request_id", request.anchor_request_id),
-      available("merkle.root_id", string(row.root_id, 128)),
-      available("merkle.root_hash", hash(row.root_hash)),
-    ], pub);
+    const otherNetwork = networkMismatch(row, request.network);
+    const anchorId = identity(row.anchor_request_id, UUID);
+    if (anchorId === null)
+      return outcome("unavailable", "PUBLIC_ANCHOR_ID_UNAVAILABLE");
+    const objectKey = identity(row.ingest_object_key, KEY);
+    if (objectKey === null)
+      return outcome("unavailable", "PUBLIC_INGEST_OBJECT_UNAVAILABLE");
+    const pub = publication(
+      row,
+      "publication_anchor_",
+      "merkle_anchor",
+      request.anchor_request_id,
+      request.network,
+    );
+    const resolved = materialize(
+      {
+        kind: "ingest",
+        id: request.ingest_object_key,
+        hedera_network: request.network,
+      },
+      "ingest.public_record",
+      [
+        available("ingest.object_key", request.ingest_object_key),
+        available("fingerprint", hash(row.ingest_fingerprint)),
+        available("bundle_digest", hash(row.ingest_bundle_digest)),
+        available("ingest.merkle_root", hash(row.ingest_merkle_root)),
+        available("ingest.total_bytes", count(row.ingest_total_bytes)),
+        available("merkle.anchor_request_id", request.anchor_request_id),
+        available("merkle.root_id", string(row.root_id, 128)),
+        available("merkle.root_hash", hash(row.root_hash)),
+      ],
+      pub,
+    );
+    // Compared only after the whole record is known to be well-formed.
+    if (otherNetwork) return outcome("conflict", "PUBLIC_NETWORK_MISMATCH");
+    if (anchorId !== request.anchor_request_id)
+      return outcome("conflict", "PUBLIC_ANCHOR_ID_MISMATCH");
+    if (objectKey !== request.ingest_object_key)
+      return outcome("conflict", "PUBLIC_INGEST_OBJECT_MISMATCH");
+    return resolved;
   } catch {
-    return outcome("invalid", "PUBLIC_INGEST_RESPONSE_INVALID");
+    return outcome("unavailable", "PUBLIC_INGEST_RESPONSE_INVALID");
   }
 }
 
@@ -241,18 +292,39 @@ export async function resolveExplorerMerkleRootV1(
   if (read.status !== "ok") return outcome(read.status, read.reason_code);
   try {
     const row = record(read.body);
-    requiredNetwork(row, request.network);
-    if (row.id == null) return outcome("unavailable", "PUBLIC_ROOT_ID_UNAVAILABLE");
-    if (row.id !== request.root_id) return outcome("conflict", "PUBLIC_ROOT_ID_MISMATCH");
-    const pub = publication(row, "publication_root_", "merkle_root", request.root_id, request.network);
-    return materialize({ kind: "merkle_root", id: request.root_id, hedera_network: request.network }, "merkle_root.public_record", [
-      available("merkle.root_id", request.root_id),
-      available("merkle.root_hash", hash(row.root_hash)),
-      available("merkle.leaf_count", count(row.leaf_count)),
-      available("merkle.hash_alg", string(row.hash_alg, 64)),
-      available("merkle.tree_alg", string(row.tree_alg, 64)),
-    ], pub);
+    const otherNetwork = networkMismatch(row, request.network);
+    const rootId = identity(row.id, UUID);
+    if (rootId === null)
+      return outcome("unavailable", "PUBLIC_ROOT_ID_UNAVAILABLE");
+    const pub = publication(
+      row,
+      "publication_root_",
+      "merkle_root",
+      request.root_id,
+      request.network,
+    );
+    const resolved = materialize(
+      {
+        kind: "merkle_root",
+        id: request.root_id,
+        hedera_network: request.network,
+      },
+      "merkle_root.public_record",
+      [
+        available("merkle.root_id", request.root_id),
+        available("merkle.root_hash", hash(row.root_hash)),
+        available("merkle.leaf_count", count(row.leaf_count)),
+        available("merkle.hash_alg", string(row.hash_alg, 64)),
+        available("merkle.tree_alg", string(row.tree_alg, 64)),
+      ],
+      pub,
+    );
+    // Compared only after the whole record is known to be well-formed.
+    if (otherNetwork) return outcome("conflict", "PUBLIC_NETWORK_MISMATCH");
+    if (rootId !== request.root_id)
+      return outcome("conflict", "PUBLIC_ROOT_ID_MISMATCH");
+    return resolved;
   } catch {
-    return outcome("invalid", "PUBLIC_MERKLE_RESPONSE_INVALID");
+    return outcome("unavailable", "PUBLIC_MERKLE_RESPONSE_INVALID");
   }
 }
