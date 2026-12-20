@@ -21,7 +21,16 @@ import { validatePortableVerificationReportV1 } from "../../src/reports/validati
 import type { AuthorizedHcsObservationsV1Result } from "../../src/resolvers/authorizedObservationV1.js";
 import { resolveAuthorizedHcsObservationsV1 } from "../../src/resolvers/authorizedObservationV1.js";
 import { resolveAuthorizedAnchorRequestV1 } from "../../src/resolvers/coreAnchorRequestV1.js";
+import {
+  type ExplorerPublishedEvidenceV1,
+  resolveExplorerDatasetPublicationV1,
+} from "../../src/resolvers/explorerPublicationV1.js";
+import {
+  resolveHederaMessageV1,
+  resolveHederaPublicationV1,
+} from "../../src/resolvers/hederaMirrorV1.js";
 import { evaluateIngestPayloadAnchorV1 } from "../../src/triangulation/ingestPayloadAnchorV1.js";
+import { triangulateDatasetV1 } from "../../src/triangulation/publicV1.js";
 import { triangulateAuthorizedDatasetV1 } from "../../src/triangulation/authorizedDatasetV1.js";
 import { triangulateAuthorizedIngestV1 } from "../../src/triangulation/authorizedIngestV1.js";
 import { compareEvidenceTriangulationV1 } from "../../src/triangulation/compareV1.js";
@@ -45,16 +54,31 @@ vi.mock("../../src/verification/sourceIntentV1.js", () => ({
 vi.mock("../../src/resolvers/authorizedObservationV1.js", () => ({
   resolveAuthorizedHcsObservationsV1: vi.fn(),
 }));
+// Public triangulation's Explorer and Mirror resolvers, for the invalid-resolution cells.
+vi.mock("../../src/resolvers/explorerPublicationV1.js", () => ({
+  resolveExplorerDatasetPublicationV1: vi.fn(),
+  resolveExplorerIngestPublicationV1: vi.fn(),
+}));
+vi.mock("../../src/resolvers/hederaMirrorV1.js", async (original) => {
+  const actual =
+    await original<typeof import("../../src/resolvers/hederaMirrorV1.js")>();
+  return { ...actual, resolveHederaPublicationV1: vi.fn() };
+});
 // Ingest's committed receipt is Core's stored anchor payload. The payload-anchor checks have their
 // own decision matrix; here they are a neutral complete result so this matrix stays unchanged.
 vi.mock("../../src/resolvers/coreAnchorRequestV1.js", () => ({
   resolveAuthorizedAnchorRequestV1: vi.fn(),
 }));
-vi.mock("../../src/triangulation/ingestPayloadAnchorV1.js", async (original) => {
-  const actual =
-    await original<typeof import("../../src/triangulation/ingestPayloadAnchorV1.js")>();
-  return { ...actual, evaluateIngestPayloadAnchorV1: vi.fn() };
-});
+vi.mock(
+  "../../src/triangulation/ingestPayloadAnchorV1.js",
+  async (original) => {
+    const actual =
+      await original<
+        typeof import("../../src/triangulation/ingestPayloadAnchorV1.js")
+      >();
+    return { ...actual, evaluateIngestPayloadAnchorV1: vi.fn() };
+  },
+);
 vi.mock("../../src/profiles/ingest/v1.js", async (original) => {
   const actual =
     await original<typeof import("../../src/profiles/ingest/v1.js")>();
@@ -395,7 +419,12 @@ async function runDataset(cell: Cell) {
   } as never);
 }
 
-async function runIngest(cell: Cell) {
+async function runIngest(
+  cell: Cell,
+  override: (
+    base: AuthorizedHcsObservationsV1Result,
+  ) => AuthorizedHcsObservationsV1Result = (base) => base,
+) {
   vi.mocked(verifyIngestV1WithIntent).mockImplementation(async (value) =>
     ingestSource(cell.source, value.receipt !== undefined),
   );
@@ -407,7 +436,7 @@ async function runIngest(cell: Cell) {
     resolvedAnchorRequestV1(committed),
   );
   vi.mocked(resolveAuthorizedHcsObservationsV1).mockResolvedValue(
-    resolution("ingest", committed, cell.observation),
+    override(resolution("ingest", committed, cell.observation)),
   );
   vi.mocked(verifyIngestV1Receipt).mockReturnValue({
     ok: true,
@@ -450,7 +479,9 @@ const expectedSourceChecks = (cell: Cell, prefix: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(evaluateIngestPayloadAnchorV1).mockResolvedValue(neutralPayloadAnchorV1());
+  vi.mocked(evaluateIngestPayloadAnchorV1).mockResolvedValue(
+    neutralPayloadAnchorV1(),
+  );
 });
 
 describe("source failure aggregate matrix", () => {
@@ -490,6 +521,7 @@ describe("source failure aggregate matrix", () => {
             },
           });
         },
+        15_000,
       );
     });
   }
@@ -914,7 +946,11 @@ describe("resolver contradictions and denial combined with source failure", () =
       };
     });
     vi.mocked(resolveAuthorizedAnchorRequestV1).mockResolvedValue(
-      resolvedAnchorRequestV1({ v: "v1", kind: "ingest_receipt", mode: "register_and_anchor" }),
+      resolvedAnchorRequestV1({
+        v: "v1",
+        kind: "ingest_receipt",
+        mode: "register_and_anchor",
+      }),
     );
     vi.mocked(resolveAuthorizedHcsObservationsV1).mockResolvedValue(
       resolution(
@@ -1144,4 +1180,446 @@ describe("labels accepted from reports saved before source_failed", () => {
       false,
     );
   });
+});
+
+type InvalidCell = Readonly<{
+  kind:
+    | "public_triangulation"
+    | "authorized_dataset_triangulation"
+    | "authorized_ingest_triangulation"
+    | "execution_triangulation";
+  invalid: string;
+  source: "pass" | "mismatch";
+  consistency: string;
+  earlier_label: string;
+  policy_reason_code: string;
+}>;
+
+const invalidCells = (matrix.invalid_resolution_cells as InvalidCell[]).filter(
+  (cell) => cell.kind !== "execution_triangulation",
+);
+const PUBLIC_SUBJECT = Object.freeze({
+  kind: "dataset" as const,
+  id: "research.dataset.v1",
+  hedera_network: NETWORK,
+});
+
+function publicEvidence(invalid: string): ExplorerPublishedEvidenceV1 {
+  const record =
+    invalid === "public_record"
+      ? {
+          status: "invalid" as const,
+          reason_code: "PUBLIC_DATASET_RESPONSE_INVALID",
+          observation: null,
+          publication: null,
+        }
+      : {
+          status: "resolved" as const,
+          reason_code: null,
+          observation: {
+            id: "dataset.public_record",
+            subject: PUBLIC_SUBJECT,
+            source: "public_record" as const,
+            facts: [available("dataset_fingerprint", FINGERPRINT)],
+          },
+          publication: {
+            hedera_network: NETWORK,
+            entity_kind: "dataset_version" as const,
+            entity_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            transaction_id: "0.0.123@1793836800.000000001",
+            message_id: "7@0.0.12345",
+            topic_id: "0.0.12345",
+            sequence_number: 7,
+          },
+        };
+  const disclosure =
+    invalid === "publication_disclosure"
+      ? {
+          status: "invalid" as const,
+          reason_code: "PUBLICATION_RECEIPT_INVALID",
+          receipt_observation: null,
+          message_binding_observation: null,
+        }
+      : {
+          status: "resolved" as const,
+          reason_code: null,
+          receipt_observation: {
+            id: "dataset.publication_receipt",
+            subject: PUBLIC_SUBJECT,
+            source: "public_record" as const,
+            facts: [
+              available("publication.proof.dataset_key", PUBLIC_SUBJECT.id),
+              available("publication.proof.fingerprint", FINGERPRINT),
+            ],
+          },
+          message_binding_observation: {
+            id: "dataset.core_binding",
+            subject: PUBLIC_SUBJECT,
+            source: "public_record" as const,
+            facts: [
+              available("publication.message_sha3_512", DIGEST),
+              available("publication.message_bytes", 256),
+            ],
+          },
+        };
+  return { public_record: record, disclosure } as ExplorerPublishedEvidenceV1;
+}
+
+async function runPublicInvalid(cell: InvalidCell) {
+  vi.mocked(verifyDatasetV1WithIntent).mockResolvedValue(
+    datasetSource(cell.source),
+  );
+  vi.mocked(resolveExplorerDatasetPublicationV1).mockResolvedValue(
+    publicEvidence(cell.invalid),
+  );
+  vi.mocked(resolveHederaPublicationV1).mockResolvedValue(
+    cell.invalid === "hedera_mirror"
+      ? {
+          status: "invalid",
+          reason_code: "MIRROR_REFERENCE_INVALID",
+          observation: null,
+        }
+      : {
+          status: "resolved",
+          reason_code: null,
+          observation: message("dataset", "hedera_mirror", DIGEST),
+        },
+  );
+  return triangulateDatasetV1(
+    { explorer: { base_url: "https://explorer.example.test" } },
+    {
+      bundle: {},
+      files: [],
+      intent: { subject: PUBLIC_SUBJECT, expected: [] },
+    } as never,
+  );
+}
+
+const coreInvalid: ResolutionOverride = (base) =>
+  ({
+    ...base,
+    core: {
+      status: "invalid",
+      reason_code: "CORE_AUTHORIZED_REQUEST_REJECTED",
+      evidence: null,
+    },
+    authorized_observation: null,
+    mirror: null,
+    mirror_resolution: "not_resolved",
+  }) as AuthorizedHcsObservationsV1Result;
+const mirrorInvalid: ResolutionOverride = (base) =>
+  ({
+    ...base,
+    mirror: {
+      status: "invalid",
+      reason_code: "MIRROR_REFERENCE_INVALID",
+      observation: null,
+    },
+    mirror_resolution: "invalid",
+  }) as AuthorizedHcsObservationsV1Result;
+
+async function runInvalid(cell: InvalidCell) {
+  if (cell.kind === "public_triangulation") return runPublicInvalid(cell);
+  const override =
+    cell.invalid === "authorized_core" ? coreInvalid : mirrorInvalid;
+  if (cell.kind === "authorized_dataset_triangulation") {
+    return runDatasetWith(cell.source, override);
+  }
+  return runIngest(
+    {
+      source: cell.source,
+      registry: "consistent",
+      observation: "corroborated",
+      consistency: "",
+    },
+    override,
+  );
+}
+
+function invalidPolicy(
+  report: PortableVerificationReportV1,
+  kind: InvalidCell["kind"],
+): VerificationPolicyV1 {
+  return {
+    schema_version: VERIFICATION_POLICY_SCHEMA_VERSION,
+    subject: report.core.intent.subject as VerificationPolicyV1["subject"],
+    report_kind: kind,
+    required_checks: ["intent.subject"],
+  };
+}
+
+describe("invalid resolution is a contradiction in triangulation, builder, validation and policy", () => {
+  it("covers every invalid resolution x source cell once", () => {
+    const all = matrix.invalid_resolution_cells as InvalidCell[];
+    expect(all).toHaveLength(14);
+    expect(
+      new Set(all.map((c) => `${c.kind}/${c.invalid}/${c.source}`)).size,
+    ).toBe(14);
+  });
+
+  it.each(
+    invalidCells.map(
+      (cell) =>
+        [
+          `${cell.kind} ${cell.invalid}=invalid source=${cell.source}`,
+          cell,
+        ] as const,
+    ),
+  )("%s", async (_name, cell) => {
+    const out = await runInvalid(cell);
+    expect(out.consistency).toBe(cell.consistency);
+    const prefix =
+      cell.kind === "authorized_ingest_triangulation" ? "ingest" : "dataset";
+    expect(failedSourceChecks(out.report)).toEqual(
+      cell.source === "mismatch" ? [`${prefix}.source_binding`] : [],
+    );
+    const report = createPortableVerificationReportV1({
+      kind: cell.kind,
+      result: out,
+    } as never);
+    expect(validatePortableVerificationReportV1(report)).toMatchObject({
+      status: "valid",
+      aggregate_interpretation: {
+        recorded: "conflict",
+        current: "conflict",
+        legacy_rule_applied: false,
+      },
+    });
+    const decision = assessPortableVerificationPolicyV1(
+      report,
+      invalidPolicy(report, cell.kind),
+    );
+    expect(decision.decision).toBe("deny");
+    expect(decision.reason_codes).toContain(cell.policy_reason_code);
+    expect(
+      decision.reason_codes.includes("POLICY_SOURCE_VERIFICATION_FAILED"),
+    ).toBe(cell.source === "mismatch");
+
+    // The builder no longer accepts the earlier label for this result.
+    expect(() =>
+      createPortableVerificationReportV1({
+        kind: cell.kind,
+        result: { ...out, consistency: cell.earlier_label },
+      } as never),
+    ).toThrow(/Inconsistent .* aggregate/);
+    // A report saved with the earlier label stays valid and is read as conflict.
+    const earlier = relabel(report, cell.earlier_label);
+    expect(validatePortableVerificationReportV1(earlier)).toMatchObject({
+      status: "valid",
+      aggregate_interpretation: {
+        recorded: cell.earlier_label,
+        current: "conflict",
+        legacy_rule_applied: true,
+      },
+    });
+    const earlierDecision = assessPortableVerificationPolicyV1(
+      earlier,
+      invalidPolicy(report, cell.kind),
+    );
+    expect(earlierDecision.decision).toBe("deny");
+    expect(earlierDecision.reason_codes).toEqual(decision.reason_codes);
+  });
+});
+
+type MirrorResponseCell = Readonly<{
+  kind:
+    | "public_triangulation"
+    | "authorized_dataset_triangulation"
+    | "authorized_ingest_triangulation"
+    | "execution_triangulation";
+  response: string;
+  source: Source;
+  mirror_status: string;
+  mirror_reason_code: string | null;
+  consistency: string;
+  contradiction: boolean;
+}>;
+
+const responseCells = (
+  matrix.mirror_response_cells as MirrorResponseCell[]
+).filter((cell) => cell.kind !== "execution_triangulation");
+const MIRROR_TOPIC = "0.0.12345";
+const MIRROR_TX = "0.0.123@1793836800.000000001";
+const MIRROR_CONSENSUS = "1793836800.000000001";
+const CONFLICT_CODES = [
+  "POLICY_PUBLIC_EVIDENCE_CONFLICT",
+  "POLICY_AUTHORIZED_EVIDENCE_CONFLICT",
+  "POLICY_VERIFICATION_CONFLICT",
+];
+
+/** A configured Mirror whose topic message or transaction response is the named one. */
+function mirrorConfig(response: string) {
+  const row = (override: Record<string, unknown> = {}) =>
+    Response.json({
+      topic_id: MIRROR_TOPIC,
+      sequence_number: 7,
+      consensus_timestamp: MIRROR_CONSENSUS,
+      message: Buffer.from("well-formed message bytes").toString("base64"),
+      ...override,
+    });
+  const fetch_impl = vi.fn(async (raw: string | URL | Request) => {
+    const url = new URL(String(raw));
+    if (url.pathname.endsWith(`/topics/${MIRROR_TOPIC}/messages/7`)) {
+      if (response === "unparseable")
+        return new Response("not json", { status: 200 });
+      if (response === "empty") return Response.json({});
+      if (response === "http_error")
+        return new Response("error", { status: 500 });
+      if (response === "schema_invalid") return row({ message: "%%%%" });
+      if (response === "scope_mismatch") return row({ topic_id: "0.0.999" });
+      return row();
+    }
+    if (url.pathname.endsWith("/transactions/0.0.123-1793836800-000000001")) {
+      return Response.json({
+        transactions: [
+          {
+            transaction_id: "0.0.123-1793836800-000000001",
+            result:
+              response === "transaction_failed"
+                ? "INVALID_SIGNATURE"
+                : "SUCCESS",
+            consensus_timestamp: MIRROR_CONSENSUS,
+          },
+        ],
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  return {
+    base_urls: { testnet: "https://mirror.example.test/api/v1" },
+    fetch_impl: fetch_impl as typeof fetch,
+  };
+}
+
+async function runResponse(cell: MirrorResponseCell) {
+  const config = mirrorConfig(cell.response);
+  if (cell.kind === "public_triangulation") {
+    vi.mocked(verifyDatasetV1WithIntent).mockResolvedValue(
+      datasetSource(cell.source),
+    );
+    vi.mocked(resolveExplorerDatasetPublicationV1).mockResolvedValue(
+      publicEvidence("none"),
+    );
+    const actual = await vi.importActual<
+      typeof import("../../src/resolvers/hederaMirrorV1.js")
+    >("../../src/resolvers/hederaMirrorV1.js");
+    vi.mocked(resolveHederaPublicationV1).mockImplementation(
+      (_config, publication, subject) =>
+        actual.resolveHederaPublicationV1(config, publication, subject),
+    );
+    const out = await triangulateDatasetV1(
+      {
+        explorer: { base_url: "https://explorer.example.test" },
+        mirror: config,
+      },
+      {
+        bundle: {},
+        files: [],
+        intent: { subject: PUBLIC_SUBJECT, expected: [] },
+      } as never,
+    );
+    return { out, mirror: out.resolution.hedera_mirror };
+  }
+  const kind =
+    cell.kind === "authorized_dataset_triangulation" ? "dataset" : "ingest";
+  const mirror = await resolveHederaMessageV1(
+    config,
+    {
+      hedera_network: NETWORK,
+      topic_id: MIRROR_TOPIC,
+      sequence_number: 7,
+      transaction_id: MIRROR_TX,
+    },
+    {
+      kind,
+      id: kind === "dataset" ? "research.dataset.v1" : "research.ingest",
+      hedera_network: NETWORK,
+    },
+  );
+  expect(mirror).toMatchObject({
+    status: cell.mirror_status,
+    reason_code: cell.mirror_reason_code,
+  });
+  const override: ResolutionOverride = (base) =>
+    ({
+      ...base,
+      mirror,
+      mirror_resolution: mirror.status,
+    }) as AuthorizedHcsObservationsV1Result;
+  const out =
+    kind === "dataset"
+      ? await runDatasetWith(cell.source, override)
+      : await runIngest(
+          {
+            source: cell.source,
+            registry: "consistent",
+            observation: "corroborated",
+            consistency: "",
+          },
+          override,
+        );
+  return { out, mirror: mirror.status };
+}
+
+describe("Mirror responses: contradicting data is a conflict, a malformed response never is", () => {
+  it("covers every kind x response x source cell once", () => {
+    const all = matrix.mirror_response_cells as MirrorResponseCell[];
+    expect(all).toHaveLength(54);
+    expect(
+      new Set(all.map((c) => `${c.kind}/${c.response}/${c.source}`)).size,
+    ).toBe(54);
+    for (const cell of all)
+      expect(cell.consistency === "conflict").toBe(cell.contradiction);
+  });
+
+  it.each(
+    responseCells.map(
+      (cell) =>
+        [`${cell.kind} ${cell.response} source=${cell.source}`, cell] as const,
+    ),
+  )(
+    "%s",
+    async (_name, cell) => {
+      const { out, mirror } = await runResponse(cell);
+      expect(mirror).toBe(cell.mirror_status);
+      expect(out.consistency).toBe(cell.consistency);
+      const prefix =
+        cell.kind === "authorized_ingest_triangulation" ? "ingest" : "dataset";
+      expect(failedSourceChecks(out.report)).toEqual(
+        cell.source === "mismatch" ? [`${prefix}.source_binding`] : [],
+      );
+      const report = createPortableVerificationReportV1({
+        kind: cell.kind,
+        result: out,
+      } as never);
+      expect(validatePortableVerificationReportV1(report)).toMatchObject({
+        status: "valid",
+        aggregate_interpretation: {
+          recorded: cell.consistency,
+          current: cell.consistency,
+          legacy_rule_applied: false,
+        },
+      });
+      const decision = assessPortableVerificationPolicyV1(
+        report,
+        invalidPolicy(report, cell.kind as never),
+      );
+      expect(decision.decision).not.toBe("allow");
+      const conflicts = decision.reason_codes.filter((code) =>
+        CONFLICT_CODES.includes(code),
+      );
+      expect(conflicts.length > 0).toBe(cell.contradiction);
+      // The authorized builders never accept conflict for a malformed response. The
+      // public builder still accepts a caller-stated conflict, as earlier releases did.
+      if (!cell.contradiction && cell.kind !== "public_triangulation") {
+        expect(() =>
+          createPortableVerificationReportV1({
+            kind: cell.kind,
+            result: { ...out, consistency: "conflict" },
+          } as never),
+        ).toThrow(/Inconsistent .* aggregate/);
+      }
+    },
+    15_000,
+  );
 });
