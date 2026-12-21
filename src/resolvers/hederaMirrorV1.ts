@@ -143,7 +143,8 @@ function initialTransactionId(value: unknown): string | null {
     return null;
   }
 }
-function topicRow(value: unknown, topic: string, sequence?: number): TopicRow {
+/** Validate one Mirror topic row; `topic` null validates without comparing scope. */
+function topicRow(value: unknown, topic: string | null, sequence?: number): TopicRow {
   const row = object(value);
   if (typeof row.topic_id !== "string" || !TOPIC.test(row.topic_id))
     throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
@@ -179,11 +180,14 @@ function topicRow(value: unknown, topic: string, sequence?: number): TopicRow {
   }
   // Scope is compared only once the row is otherwise well formed: a malformed row is
   // unavailable, a well-formed row for another topic or sequence contradicts the locator.
-  if (row.topic_id !== topic || (sequence !== undefined && n !== sequence)) {
+  if (
+    topic !== null &&
+    (row.topic_id !== topic || (sequence !== undefined && n !== sequence))
+  ) {
     throw new MirrorContradiction("MIRROR_MESSAGE_SCOPE_MISMATCH");
   }
   return {
-    topic_id: topic,
+    topic_id: row.topic_id,
     sequence_number: n,
     consensus_timestamp: timestamp,
     bytes,
@@ -348,7 +352,7 @@ async function reassembled(
     if (!list || !Array.isArray(list.messages) || list.messages.length > 100) {
       throw new MirrorReadFailure("MIRROR_MESSAGE_REASSEMBLY_UNAVAILABLE");
     }
-    return list.messages.map((item) => topicRow(item, topic));
+    return list.messages.map((item) => topicRow(item, null));
   };
   const windows: TopicRow[][] = await Promise.all([
     first.chunk_number! > 1 ? scan("before") : Promise.resolve([]),
@@ -356,6 +360,10 @@ async function reassembled(
       ? scan("after")
       : Promise.resolve([]),
   ]);
+  // Rows are compared with the requested topic only once every row is well-formed.
+  if (windows.some((window) => window.some((row) => row.topic_id !== topic))) {
+    throw new MirrorContradiction("MIRROR_MESSAGE_SCOPE_MISMATCH");
+  }
   const unique = new Map<number, TopicRow>([[first.sequence_number, first]]);
   for (const window of windows) {
     for (const chunk of window) {
@@ -503,8 +511,6 @@ export async function observeHederaMessageV1(
         throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
       const resolved = object(matching[0]);
       const result = requiredString(resolved.result, 64).toUpperCase();
-      if (result !== "SUCCESS")
-        return output("conflict", "MIRROR_TRANSACTION_FAILED");
       if (
         resolved.consensus_timestamp !== undefined &&
         resolved.consensus_timestamp !== null
@@ -513,6 +519,9 @@ export async function observeHederaMessageV1(
         if (!CONSENSUS.test(txConsensus))
           throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
       }
+      // The result is compared only once the whole transaction row is well-formed.
+      if (result !== "SUCCESS")
+        return output("conflict", "MIRROR_TRANSACTION_FAILED");
     }
     const original = observeMirrorMessageV1({
       id: `${subject.kind}.hedera_mirror`,

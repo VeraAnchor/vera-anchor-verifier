@@ -69,10 +69,6 @@ export function parseDatasetRegistryVersionCreatedV1(
   if (network !== "mainnet" && network !== "testnet") {
     return result("unavailable", "AUTHORIZED_DATASET_NETWORK_INVALID");
   }
-  if (expectedNetwork !== undefined && network !== expectedNetwork) {
-    return result("conflict", "AUTHORIZED_DATASET_NETWORK_MISMATCH");
-  }
-
   const body = object(envelope.payload);
   if (!body) return result("unavailable", "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID");
 
@@ -95,6 +91,11 @@ export function parseDatasetRegistryVersionCreatedV1(
   const schemaHash = optionalDigest(body.schema_hash);
   if (manifestHash === undefined || schemaHash === undefined) {
     return result("unavailable", "AUTHORIZED_DATASET_EVENT_PAYLOAD_INVALID");
+  }
+  // The network is compared only once the whole event is known to be well-formed:
+  // a malformed event is unavailable, a well-formed event for another network conflicts.
+  if (expectedNetwork !== undefined && network !== expectedNetwork) {
+    return result("conflict", "AUTHORIZED_DATASET_NETWORK_MISMATCH");
   }
 
   return Object.freeze({
