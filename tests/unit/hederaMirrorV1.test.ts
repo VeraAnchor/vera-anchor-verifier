@@ -146,6 +146,37 @@ describe("Independent Hedera publication observation", () => {
     ).toBe("gte:1234567890.123456789");
   });
 
+  it.each([
+    [true, "unavailable", "MIRROR_RESPONSE_INVALID"],
+    [false, "conflict", "MIRROR_MESSAGE_SCOPE_MISMATCH"],
+  ])(
+    "validates every reassembly row before comparing its topic (malformed row follows: %s)",
+    async (malformedFollows, status, reason) => {
+      const chunk = { number: 1, total: 2, initial_transaction_id: TX };
+      const first = message({ chunk_info: chunk });
+      const otherTopic = message({
+        topic_id: "0.0.999",
+        sequence_number: 6,
+        consensus_timestamp: "1234567890.123456790",
+        chunk_info: chunk,
+      });
+      const malformed = message({
+        sequence_number: 7,
+        consensus_timestamp: "not-a-timestamp",
+      });
+      const rows = malformedFollows ? [otherTopic, malformed] : [otherTopic];
+      const mock = mirror((url) =>
+        url.pathname.endsWith("/messages/5")
+          ? json(first)
+          : url.pathname.endsWith("/messages")
+            ? json({ messages: rows })
+            : json(tx()),
+      );
+      const out = await resolveHederaPublicationV1(mock.config, pub, subject);
+      expect([out.status, out.reason_code]).toEqual([status, reason]);
+    },
+  );
+
   it("fails closed for missing chunks, wrong topic, invalid base64 and missing transaction", async () => {
     const cases = [
       mirror((url) =>

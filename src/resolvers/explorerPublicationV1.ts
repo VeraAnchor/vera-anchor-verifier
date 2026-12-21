@@ -18,6 +18,8 @@ import {
 
 const HASH = /^[0-9a-f]{128}$/i;
 const TOPIC = /^0\.0\.\d+$/;
+/** An HCS message id as an Explorer locator carries it: `sequence@topic` or `topic@sequence`. */
+const MESSAGE_ID = /^(?:[1-9]\d*@0\.0\.[1-9]\d*|0\.0\.[1-9]\d*@[1-9]\d*)$/;
 const MAX_RECEIPT_BYTES = 128 * 1024;
 const SCHEMA = "va:explorer_publication_receipt:v1";
 
@@ -175,8 +177,13 @@ async function resolveExplorerPublicationV1(
     HEDERA_TRANSACTION_ID,
   );
   const topicId = returnedId(topic?.topic_id, 64, TOPIC);
+  const returnedMessageId = locator.message_id ? text(tx?.message_id, 256) : null;
   // Only well-formed identifiers are compared; a malformed one leaves the disclosure unavailable.
-  if (transactionId === false || topicId === false) {
+  if (
+    transactionId === false ||
+    topicId === false ||
+    (returnedMessageId !== null && !MESSAGE_ID.test(returnedMessageId))
+  ) {
     return result("unavailable", "PUBLICATION_DECRYPT_RESPONSE_INVALID");
   }
   if (response.hedera_network !== locator.hedera_network) {
@@ -191,7 +198,6 @@ async function resolveExplorerPublicationV1(
     return result("unavailable", "PUBLICATION_MESSAGE_REFERENCE_UNAVAILABLE");
   }
   if (locator.message_id) {
-    const returnedMessageId = text(tx?.message_id, 256);
     if (
       returnedMessageId &&
       returnedMessageId !== locator.message_id &&

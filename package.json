@@ -1,6 +1,6 @@
 {
   "name": "@veraanchor/verifier",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Independent, read-only verification of Vera Anchor evidence and supported HCS records",
   "license": "MIT",
   "type": "module",
