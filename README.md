@@ -254,6 +254,7 @@ See [Conformance](docs/conformance.md) for the current coverage and reproducibil
 ## Documentation
 
 - [CLI reference](docs/cli-v0.1.md)
+- [Checking a Dataset you received](docs/dataset-recipient.md)
 - [Authenticated verification](docs/authenticated-verification.md)
 - [Verification semantics](docs/verification-semantics.md)
 - [Threat model](docs/threat-model.md)

@@ -34,6 +34,17 @@ node examples/dataset-policy.mjs \
 
 The intent and policy files must be supplied independently by the relying party. Do not construct them by copying expectations from the untrusted evidence being verified.
 
+## Checking a received Dataset folder
+
+```sh
+node examples/dataset-recipient.mjs \
+  examples/dataset-recipient/trusted/r2.reference.json \
+  examples/dataset-recipient/deliveries/r2/bundle.json \
+  examples/dataset-recipient/deliveries/r2/files
+```
+
+This runs offline against the synthetic releases in `examples/dataset-recipient/`. It verifies the expected release and separately checks that the folder holds exactly the expected files. See `docs/dataset-recipient.md` for the trusted inputs, the result fields and the limits.
+
 ## Authenticated Dataset verification
 
 Authenticated examples require an explicitly configured Vera Anchor Core origin and a caller-provided API key:

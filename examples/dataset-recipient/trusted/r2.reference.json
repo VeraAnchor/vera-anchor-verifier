@@ -1,0 +1,34 @@
+{
+  "intent": {
+    "subject": {
+      "kind": "dataset",
+      "id": "synthetic-ai-assessment.example.demo.v1"
+    },
+    "expected": [
+      {
+        "key": "bundle_digest",
+        "kind": "digest",
+        "contract": "hf-contract-v1",
+        "material": "json",
+        "domain": "va:dataset:bundle:v1",
+        "digest": "96f1704d9c55dc119054f0793e1e56222f5e2866a5e929540208c4346c5e1d895949d9dab427a12ac9740b2aa285afc874746af799516aaaded202a918568fe1"
+      }
+    ]
+  },
+  "policy": {
+    "schema_version": "va.verification-policy.v1",
+    "subject": {
+      "kind": "dataset",
+      "id": "synthetic-ai-assessment.example.demo.v1"
+    },
+    "report_kind": "verification",
+    "required_checks": [
+      "dataset.source_binding",
+      "dataset.bundle_consistency",
+      "intent.subject",
+      "intent.commitment.bundle_digest"
+    ],
+    "on_unresolved": "deny"
+  },
+  "inventory": ["findings.csv", "report.txt", "scope.json"]
+}
