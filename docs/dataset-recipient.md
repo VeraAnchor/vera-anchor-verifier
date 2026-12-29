@@ -113,6 +113,60 @@ The reference layout (`intent`, `policy`, `inventory` in one file) belongs to th
 | `64` | The reference, the bundle or the arguments are not usable | Fix the input; nothing was decided |
 | `70` | The check could not run (for example an unreadable path) | Fix the environment; nothing was decided |
 
+## Running it in automation
+
+The exit code is the gate. The command exits `0` only when it verified the release, found the folder exact and consumed the admitted bytes in that same run. Treat every other ending as "not admitted": codes `1`, `2`, `64` and `70`, a timeout, a cancelled job or a killed process.
+
+This is a repository-local workflow. It needs a checkout of this repository that contains `examples/dataset-recipient.mjs`, Node `^22.15.0` or `^24`, and `npm ci` followed by `npm run build`. It needs no Vera Anchor account, no API key, no secrets and no access to the sender's systems. After `npm ci` it uses no network.
+
+Locally, with a time limit:
+
+```sh
+npm ci
+npm run build
+timeout 300 node examples/dataset-recipient.mjs \
+  examples/dataset-recipient/trusted/r2.reference.json \
+  examples/dataset-recipient/deliveries/r2/bundle.json \
+  examples/dataset-recipient/deliveries/r2/files
+```
+
+As a GitHub Actions job in a checkout of this repository:
+
+```yaml
+jobs:
+  check-delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run build
+      - name: Check the delivery
+        env:
+          REFERENCE: examples/dataset-recipient/trusted/r2.reference.json
+          BUNDLE: examples/dataset-recipient/deliveries/r2/bundle.json
+          DELIVERY: examples/dataset-recipient/deliveries/r2/files
+        run: node examples/dataset-recipient.mjs "$REFERENCE" "$BUNDLE" "$DELIVERY"
+```
+
+Both forms check the synthetic R2 release and pass. To check a real delivery, change the three inputs and keep these rules:
+
+- **The reference stays yours.** Keep it where the sender cannot write, for example a reviewed file in your own repository. Do not build it in the job from the bundle, the folder, or a workflow input the sender controls.
+- **Pass paths as quoted variables,** as above. Do not paste delivery names or workflow expressions into the script text.
+- **Gate on this step only.** Do not use `continue-on-error`, do not gate on a result file or artifact saved by an earlier run, and do not replace the command with one that can exit `0` for another reason.
+- **A pass covers that run's bytes, not the folder afterwards.** A later step or job that reads the delivery folder again is reading files nobody checked. Do the consuming work in the same process as the check.
+- **Mind the log.** The result names delivered files relative to the folder and never prints absolute paths or file contents, but `consumed` is whatever the consumer returns. If names are sensitive, send standard output to `/dev/null`; the exit code is unchanged.
+
+The command's consuming step, `summarizeAssessment`, reads the synthetic assessment's files, so the command as shipped only admits deliveries of that shape. For your own dataset, write the consuming step as a script in the checkout that imports `receiveDataset` from the example, uses the returned `files` in that process, and exits non-zero whenever `files` is `null` or anything throws.
+
 ## Listed files are not the whole folder
 
 The stock command verifies the files you list and says nothing about anything else in the folder:

@@ -43,7 +43,7 @@ node examples/dataset-recipient.mjs \
   examples/dataset-recipient/deliveries/r2/files
 ```
 
-This runs offline against the synthetic releases in `examples/dataset-recipient/`. It verifies the expected release and separately checks that the folder holds exactly the expected files. See `docs/dataset-recipient.md` for the trusted inputs, the result fields and the limits.
+This runs offline against the synthetic releases in `examples/dataset-recipient/`. It verifies the expected release and separately checks that the folder holds exactly the expected files. See `docs/dataset-recipient.md` for the trusted inputs, the result fields, the limits and a CI job that gates on the exit code.
 
 ## Authenticated Dataset verification
 

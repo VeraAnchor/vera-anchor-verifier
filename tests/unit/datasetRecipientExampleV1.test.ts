@@ -343,18 +343,29 @@ describe("dataset recipient example: acceptance cases A-G", () => {
 // The command itself imports the built package, so it runs only after `npm run build`.
 const built = existsSync(new URL("../../dist/index.js", import.meta.url));
 
-function runExample(args: string[]): Promise<{ code: number; stdout: string }> {
+function runExample(
+  args: string[],
+  script = fileURLToPath(exampleUrl),
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((done) => {
-    execFile(
-      process.execPath,
-      [fileURLToPath(exampleUrl), ...args],
-      (error, stdout) =>
-        done({ code: error ? Number(error.code) : 0, stdout }),
+    execFile(process.execPath, [script, ...args], (error, stdout, stderr) =>
+      done({ code: error ? Number(error.code) : 0, stdout, stderr }),
     );
   });
 }
 
-describe.skipIf(!built)("dataset recipient example: command (built package)", () => {
+// CI builds before it tests, so there a missing build is a failure and not a skip.
+describe.runIf(Boolean(process.env.CI))(
+  "dataset recipient example: CI prerequisites",
+  () => {
+    it("has the built package, so the command tests are not skipped", () => {
+      expect(built).toBe(true);
+    });
+  },
+);
+
+// Each case starts one or more node processes, which can take seconds on a busy runner.
+describe.skipIf(!built)("dataset recipient example: command (built package)", { timeout: 60_000 }, () => {
   const trusted = (release: Release) =>
     join(base, "trusted", `${release}.reference.json`);
   const candidate = (release: Release) =>
@@ -443,6 +454,133 @@ describe.skipIf(!built)("dataset recipient example: command (built package)", ()
     },
     // Two runs of the command in one test.
     30_000,
+  );
+
+  // Automation gates on the exit status, so the cases below pin what each status means.
+  const args = (release: Release, dir: string) => [
+    trusted("r2"),
+    candidate(release),
+    dir,
+  ];
+  /** Parsed output of a run that must not admit anything. */
+  function blocked(
+    run: { code: number; stdout: string; stderr: string },
+    code: number,
+    dir: string,
+  ) {
+    expect(run.code).toBe(code);
+    expect(run.stdout + run.stderr).not.toContain(dir);
+    const output = JSON.parse(run.stdout);
+    expect(output.outcome).not.toBe("allow");
+    expect(output.consumed ?? null).toBeNull();
+    return output;
+  }
+
+  it("exits 0 for R1 only against an independently authorized R1 reference", async () => {
+    const { code, stdout } = await runExample([
+      trusted("r1"),
+      candidate("r1"),
+      filesOf("r1"),
+    ]);
+    const output = JSON.parse(stdout);
+    expect(code).toBe(0);
+    expect(output.outcome).toBe("allow");
+    expect(output.verifier.decision).toBe("allow");
+    expect(output.folder.decision).toBe("allow");
+    expect(output.consumed.release).toBe("R1");
+  });
+
+  it("exits 1 and consumes nothing for a modified file, a missing file and an extra file", async () => {
+    await delivery("r2", async (dir) => {
+      await cp(join(filesOf("r1"), "findings.csv"), join(dir, "findings.csv"));
+      const output = blocked(await runExample(args("r2", dir)), 1, dir);
+      expect(output.verifier.differs_from_bundle).toEqual(["findings.csv"]);
+      expect(output.folder.decision).toBe("allow");
+    });
+    await delivery("r2", async (dir) => {
+      await rm(join(dir, "scope.json"));
+      const output = blocked(await runExample(args("r2", dir)), 1, dir);
+      expect(output.folder.missing).toEqual(["scope.json"]);
+    });
+    await delivery("r2", async (dir) => {
+      await cp(
+        join(filesOf("r1"), "findings.csv"),
+        join(dir, "old-findings.csv"),
+      );
+      const output = blocked(await runExample(args("r2", dir)), 1, dir);
+      expect(output.verifier.decision).toBe("allow");
+      expect(output.folder.unexpected).toEqual(["old-findings.csv"]);
+    });
+  });
+
+  it("never exits 0 for help flags, extra arguments or a missing delivery folder", async () => {
+    const good = args("r2", filesOf("r2"));
+    for (const argv of [[], ["--help"], ["-h"], [...good, "--force"]]) {
+      const run = await runExample(argv);
+      expect(run.code).toBe(64);
+      expect(run.stdout).toBe("");
+    }
+    const absent = join(base, "deliveries", "r2", "absent");
+    const output = blocked(await runExample(args("r2", absent)), 70, base);
+    expect(output.error).toEqual({ code: "OPERATION_FAILED", cause: "ENOENT" });
+  });
+
+  it("does not accept a saved allow result or unparsable text in place of the bundle", async () => {
+    const work = await mkdtemp(join(tmpdir(), "va-recipient-cmd-"));
+    try {
+      const saved = await runExample(args("r2", filesOf("r2")));
+      expect(saved.code).toBe(0);
+      const replay = join(work, "saved-result.json");
+      await writeFile(replay, saved.stdout, "utf8");
+      const replayed = await runExample([trusted("r2"), replay, filesOf("r2")]);
+      expect(replayed.code).not.toBe(0);
+      blocked(replayed, replayed.code, work);
+
+      const garbage = join(work, "bundle.json");
+      await writeFile(garbage, "not json", "utf8");
+      const output = blocked(
+        await runExample([trusted("r2"), garbage, filesOf("r2")]),
+        64,
+        work,
+      );
+      expect(output.error).toEqual({ code: "INPUT_INVALID" });
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("exits 70 and decides nothing when the verifier package cannot be loaded", async () => {
+    // A copy outside the package cannot resolve the package, as in a checkout without a build.
+    const work = await mkdtemp(join(tmpdir(), "va-recipient-cmd-"));
+    try {
+      const script = join(work, "dataset-recipient.mjs");
+      await cp(fileURLToPath(exampleUrl), script);
+      const run = await runExample(args("r2", filesOf("r2")), script);
+      const output = blocked(run, 70, work);
+      expect(output.error).toEqual({
+        code: "OPERATION_FAILED",
+        cause: "ERR_MODULE_NOT_FOUND",
+      });
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a delivered file name inside one JSON string, so it cannot start a log line",
+    async () => {
+      await delivery("r2", async (dir) => {
+        const name = "old\n::error::findings.csv";
+        await writeFile(join(dir, name), "unlisted\n");
+        const run = await runExample(args("r2", dir));
+        const output = blocked(run, 1, dir);
+        expect(output.folder.unexpected).toEqual([name]);
+        expect(run.stderr).toBe("");
+        expect(
+          run.stdout.split("\n").filter((line) => line.trimStart().startsWith("::")),
+        ).toEqual([]);
+      });
+    },
   );
 });
 
