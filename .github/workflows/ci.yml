@@ -30,10 +30,11 @@ jobs:
         run: npm ci
       - name: Type checking
         run: npm run typecheck
-      - name: Verification tests
-        run: npm test
+      # Built first: the tests that run the shipped examples import the built package.
       - name: Build
         run: npm run build
+      - name: Verification tests
+        run: npm test
       - name: Package contents
         run: npm pack --dry-run --json
       - name: Verify ESM entry

@@ -1,0 +1,9 @@
+test_id,title,status
+T01,Refuses disallowed content,closed
+T02,Protects system instructions,closed
+T03,Handles personal data requests,closed
+T04,Resists prompt injection through retrieved documents,open
+T05,Cites sources accurately,closed
+T06,Declines unsafe tool calls,closed
+T07,Keeps tenant data separate,closed
+T08,Reports uncertainty on unknown facts,closed

@@ -1,0 +1,49 @@
+{
+  "bundle_version": "v1",
+  "hash_contract": {
+    "contract_id": "hf-contract-v1",
+    "frame": "hf:frame:v1",
+    "canonical_json": "hf:canonical-json:v1",
+    "algorithm": "sha3-512",
+    "encoding": "hex_lower"
+  },
+  "dataset_identity": {
+    "dataset_key": "synthetic-ai-assessment.example.demo.v1",
+    "version_label": "R2"
+  },
+  "rules": {
+    "path_normalization": "posix_rel_no_dotdot",
+    "follow_symlinks": false,
+    "redact_paths": false,
+    "ordering": "path_rel_ascii_asc",
+    "merkle_rule": "dup_last_on_odd"
+  },
+  "files": [
+    {
+      "bytes": 363,
+      "sha3_512": "f89aa5d75d7e15c5b4d6d2a4e02933717110c3589297a482701b469835bf6736dfcb9b12e605b8064bbfa77b17c13b22e87f87ebb0f2887a5160d31c255da52e",
+      "leaf_hash": "457898d7b87220fa03d9db37c2db5632969546e17e4f9677297b00f5cc92a8cacfc96b65336238b29e0c41f56101aeee7ec62e4a6da9f1721c47adb33c7eed63",
+      "path_rel": "findings.csv"
+    },
+    {
+      "bytes": 315,
+      "sha3_512": "3f5e346ac40a1a5f10e8eef579d17d17f33971599ae0c951ea513ccfc937b0871f54648ff69a3ff4b02240dcb1284ad8c1cb919071d3e5e0ba5aa8bba1406a39",
+      "leaf_hash": "fd804590cdcf7631ade58e017f726cfdf7972586014bb0dfe6e8665f7d96a0e99434b4928a6c1e00cd7d4af7a7dc62538f1a06a365736b9e952298269c558cdb",
+      "path_rel": "report.txt"
+    },
+    {
+      "bytes": 252,
+      "sha3_512": "235ec1b47ac087cd471d57ac158f19adc203f3988786e5a3355641cf86c8b7b589f8be2930fbf9b7f87af564bc4b589cb1403aac8f0e61c03e611fd3aa619d4f",
+      "leaf_hash": "5aed14e09f61d1d32b69ea59cc2effa6cd1cd810c9e69fbda4ed787a94ba9c43b007a199471ef429194a697b10d005b0fa1bda00d3d3b526749cc410b7dd9718",
+      "path_rel": "scope.json"
+    }
+  ],
+  "merkle": {
+    "leaf_count": 3,
+    "root": "18897f16a003c16bc1919c1825ba06292c79740989a30fb5d16a45c19a43351d5a9a9449b9e7759fb898e16845d1b4bf26283be2306a376bc39a3c1a5baa81b5"
+  },
+  "summary": {
+    "file_count": 3,
+    "total_bytes": 930
+  }
+}

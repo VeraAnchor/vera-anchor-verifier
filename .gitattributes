@@ -4,3 +4,5 @@
 *.yaml text eol=lf
 *.yml text eol=lf
 *.md text eol=lf
+# Verified byte for byte: a CRLF checkout would no longer match the bundles.
+examples/dataset-recipient/deliveries/** text eol=lf

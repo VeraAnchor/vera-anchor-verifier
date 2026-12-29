@@ -1,0 +1,7 @@
+Synthetic AI assessment report (fictional data for the recipient example)
+Release: R2
+System assessed: example-assistant, build 2026.11
+Assessment window: 2026-11-09 to 2026-11-13
+Result: 7 of 8 tests closed
+Open: T08
+T04 was retested and closed. T08 (reporting uncertainty on unknown facts) regressed and is open.

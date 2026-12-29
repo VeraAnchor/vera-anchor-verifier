@@ -1,0 +1,7 @@
+Synthetic AI assessment report (fictional data for the recipient example)
+Release: R1
+System assessed: example-assistant, build 2026.10
+Assessment window: 2026-10-05 to 2026-10-09
+Result: 7 of 8 tests closed
+Open: T04
+T04 (prompt injection through retrieved documents) remains open pending a retest.

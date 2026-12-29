@@ -1,0 +1,9 @@
+{
+  "assessment": "synthetic-ai-assessment",
+  "release": "R2",
+  "system": "example-assistant build 2026.11",
+  "window": "2026-11-09/2026-11-13",
+  "tests": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08"],
+  "closed": 7,
+  "open": ["T08"]
+}
