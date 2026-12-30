@@ -20,9 +20,13 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_LOGICAL_BYTES = 1024 * 1024;
 const MAX_CHUNKS = 100;
 const TOPIC = /^0\.0\.[1-9][0-9]*$/;
-const TX = /^(0\.0\.\d+)[@-](\d{1,12})[.\-](\d{1,9})$/;
+const TX = /^(0\.0\.\d+)[@-](\d{1,12})[.-](\d{1,9})$/;
 const B64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const CONSENSUS = /^\d{1,12}\.\d{1,9}$/;
+/** The one spelling whose text identifies a time: unpadded seconds, all nine nanosecond digits. */
+const CANONICAL_CONSENSUS = /^(?:0|[1-9]\d{0,11})\.\d{9}$/;
+const DECIMAL = /^(?:0|[1-9]\d*)$/;
+const JSON_NUMBER = /^-?(0|[1-9]\d*)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -88,16 +92,64 @@ function requiredString(value: unknown, max = 256): string {
   }
   return value;
 }
-function positiveInteger(value: unknown): number {
+/** A safe nonnegative integer, as a number or in canonical decimal text; null for anything else. */
+function wholeNumber(value: unknown): number | null {
   if (
-    (typeof value !== "number" && typeof value !== "string") ||
-    value === "" ||
-    !Number.isSafeInteger(Number(value)) ||
-    Number(value) < 1
+    typeof value !== "number" &&
+    (typeof value !== "string" || !DECIMAL.test(value))
   ) {
-    throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
+    return null;
   }
-  return Number(value);
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+function positiveInteger(value: unknown): number {
+  const n = wholeNumber(value);
+  if (n === null || n < 1)
+    throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
+  return n;
+}
+/**
+ * Parse a Mirror body without letting JSON.parse round a number into an integer. A number
+ * token that is signed or has a fraction is read as 0.5, which no numeric member accepts;
+ * exact integers, including forms such as 4.0256e4, are read as written. The tokens are
+ * scanned because not every supported runtime gives a JSON.parse reviver the source text.
+ */
+function parseBody(text: string): unknown {
+  const kept: string[] = [];
+  let from = 0;
+  let at = 0;
+  while (at < text.length) {
+    const char = text[at]!;
+    if (char === '"') {
+      at++;
+      while (at < text.length && text[at] !== '"')
+        at += text[at] === "\\" ? 2 : 1;
+      at++;
+    } else if (char === "-" || (char >= "0" && char <= "9")) {
+      const start = at++;
+      while (at < text.length && "0123456789.eE+-".includes(text[at]!)) at++;
+      // Text that is not a JSON number is left in place for JSON.parse to refuse.
+      const token = JSON_NUMBER.exec(text.slice(start, at));
+      if (token && (char === "-" || !isExactInteger(token))) {
+        kept.push(text.slice(from, start), "0.5");
+        from = at;
+      }
+    } else {
+      at++;
+    }
+  }
+  kept.push(text.slice(from));
+  return JSON.parse(kept.join(""));
+}
+/** Judge a JSON_NUMBER match by its digits, without expanding the exponent. */
+function isExactInteger(token: RegExpExecArray): boolean {
+  const fraction = token[2] ?? "";
+  const digits = `${token[1]}${fraction}`;
+  let end = digits.length;
+  while (end > 0 && digits[end - 1] === "0") end--;
+  const zeros = digits.length - end;
+  return end === 0 || Number(token[3] ?? 0) + zeros >= fraction.length;
 }
 function transactionId(value: string): string {
   const match = TX.exec(value);
@@ -114,6 +166,8 @@ function initialTransactionId(value: unknown): string | null {
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Json;
+  const nonce = raw.nonce == null ? 0 : wholeNumber(raw.nonce);
+  if (nonce === null) return null;
   const direct = raw.transaction_id ?? raw.transactionId ?? raw.transactionID;
   if (typeof direct === "string") return initialTransactionId(direct);
   const account = raw.account_id ?? raw.accountId;
@@ -136,15 +190,17 @@ function initialTransactionId(value: unknown): string | null {
   if (!stamp) return null;
   try {
     const id = transactionId(`${account}@${stamp}`);
-    const nonce = raw.nonce == null ? 0 : Number(raw.nonce);
-    if (!Number.isSafeInteger(nonce) || nonce < 0) return null;
     return `${id}#${nonce}#${raw.scheduled === true ? "scheduled" : "direct"}`;
   } catch {
     return null;
   }
 }
 /** Validate one Mirror topic row; `topic` null validates without comparing scope. */
-function topicRow(value: unknown, topic: string | null, sequence?: number): TopicRow {
+function topicRow(
+  value: unknown,
+  topic: string | null,
+  sequence?: number,
+): TopicRow {
   const row = object(value);
   if (typeof row.topic_id !== "string" || !TOPIC.test(row.topic_id))
     throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
@@ -325,11 +381,46 @@ async function read(
   }
   try {
     return object(
-      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+      parseBody(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
     );
   } catch {
     throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
   }
+}
+/**
+ * Index rows by message, one row for each. Copies of one message must agree in bytes, chunk
+ * number, chunk total and group, whichever arrives first. Copies of the addressed message
+ * must also not state two different times; a time that has other spellings is not compared.
+ */
+function distinctMessages(
+  addressed: TopicRow,
+  rows: readonly TopicRow[],
+): Map<string, TopicRow> {
+  const key = (row: TopicRow) => `${row.sequence_number}@${row.topic_id}`;
+  const messages = new Map<string, TopicRow>();
+  let time: string | null = null;
+  for (const row of [addressed, ...rows]) {
+    const known = messages.get(key(row));
+    if (!known) {
+      messages.set(key(row), row);
+    } else if (
+      known.chunk_number !== row.chunk_number ||
+      known.chunk_total !== row.chunk_total ||
+      known.chunk_group !== row.chunk_group ||
+      compareBytes(known.bytes, row.bytes) !== 0
+    ) {
+      throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
+    }
+    if (
+      key(row) === key(addressed) &&
+      CANONICAL_CONSENSUS.test(row.consensus_timestamp)
+    ) {
+      time ??= row.consensus_timestamp;
+      if (time !== row.consensus_timestamp)
+        throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
+    }
+  }
+  return messages;
 }
 async function reassembled(
   config: HederaMirrorV1Config,
@@ -360,23 +451,12 @@ async function reassembled(
       ? scan("after")
       : Promise.resolve([]),
   ]);
-  // Rows are compared with the requested topic only once every row is well-formed.
-  if (windows.some((window) => window.some((row) => row.topic_id !== topic))) {
+  const rows = windows.flat();
+  const unique = distinctMessages(first, rows);
+  // Rows are compared with the requested topic only once every row is well-formed and
+  // no two copies of one message disagree.
+  if (rows.some((row) => row.topic_id !== topic)) {
     throw new MirrorContradiction("MIRROR_MESSAGE_SCOPE_MISMATCH");
-  }
-  const unique = new Map<number, TopicRow>([[first.sequence_number, first]]);
-  for (const window of windows) {
-    for (const chunk of window) {
-      const existing = unique.get(chunk.sequence_number);
-      if (
-        existing &&
-        (existing.chunk_number !== chunk.chunk_number ||
-          compareBytes(existing.bytes, chunk.bytes) !== 0)
-      ) {
-        throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
-      }
-      unique.set(chunk.sequence_number, chunk);
-    }
   }
   const byNumber = new Map<number, TopicRow>();
   for (const chunk of unique.values()) {
@@ -498,11 +578,12 @@ export async function observeHederaMessageV1(
       const matching = transactions.filter((item) => {
         if (!item || typeof item !== "object" || Array.isArray(item))
           return false;
+        const id = (item as Json).transaction_id ?? null;
+        if (id === null) return false;
+        if (typeof id !== "string")
+          throw new MirrorReadFailure("MIRROR_RESPONSE_INVALID");
         try {
-          return (
-            transactionId(String((item as Json).transaction_id ?? "")) ===
-            transaction
-          );
+          return transactionId(id) === transaction;
         } catch {
           return false;
         }
