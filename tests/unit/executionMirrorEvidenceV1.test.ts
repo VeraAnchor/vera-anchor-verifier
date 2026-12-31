@@ -258,6 +258,7 @@ describe("Execution Mirror sequence numbers are validated as written", () => {
 
 const failed = { result: "INVALID_SIGNATURE" };
 const list = { transaction_id: [TX] };
+const rounded = { transaction_id: raw("3.0000000000000001") };
 const other = { transaction_id: "0.0.78@1792033594.000000001" };
 
 describe("Execution Mirror transaction rows are validated before they are matched", () => {
@@ -343,6 +344,48 @@ describe("Execution Mirror transaction rows are validated before they are matche
     ["more than 32 rows", [...Array(32).fill(tx(other)), tx()]],
   ])("refuses %s", async (_id, rows) => {
     expect(await both(rows)).toBe(MALFORMED);
+  });
+
+  // JSON.parse rounds some of these to an integer; none may read as a missing ID.
+  it.each([
+    "3",
+    "0",
+    "-3",
+    "3.0",
+    "3e0",
+    "3.5",
+    "3.0000000000000001",
+    "-3.0000000000000001",
+    "2.99999999999999999999",
+    "0.30000000000000000001e1",
+    `${MAX}.1`,
+    "9007199254740993",
+    "1e-400",
+    "-1e-400",
+    "-0.0",
+    "1e400",
+  ])("refuses a number as an ID: %s", async (token) => {
+    const id = { transaction_id: raw(token) };
+    for (const rows of [
+      [tx(), tx({ ...id, ...failed })],
+      [tx(), tx(id)],
+      [tx(failed), tx(id)],
+      [tx(), tx(id), tx({ transaction_id: null })],
+      [tx(id)],
+    ])
+      expect(await both(rows)).toBe(MALFORMED);
+  });
+
+  it("judges only the ID and the result of a row", async () => {
+    const fee = { charged_tx_fee: raw("3.0000000000000001") };
+    for (const id of [null, undefined, other.transaction_id])
+      expect(
+        await both([tx(fee), tx({ ...fee, ...failed, transaction_id: id })]),
+      ).toBe(CONFIRMED);
+    expect(await both([tx(), raw("3.0000000000000001")])).toBe(CONFIRMED);
+    expect(await both([tx({ result: raw("3.0000000000000001") })])).toBe(
+      MALFORMED,
+    );
   });
 
   it("refuses a reply whose transactions are not a list", async () => {
@@ -505,6 +548,14 @@ describe("Execution triangulation of malformed Mirror evidence", () => {
         [
           "a failure with a list ID, then a success",
           [tx({ ...list, ...failed }), tx()],
+        ],
+        [
+          "a success, then a failure with a rounded number ID",
+          [tx(), tx({ ...rounded, ...failed })],
+        ],
+        [
+          "a failure with a rounded number ID, then a success",
+          [tx({ ...rounded, ...failed }), tx()],
         ],
         ["a success with a list ID", [tx(list)]],
         ["a success without a result", [tx({ result: undefined })]],

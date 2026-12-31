@@ -51,10 +51,11 @@ function significant(text: string): string {
     .replace(/(?<!0)0+$/, "");
 }
 /**
- * Parse a Mirror body, reading as null any number that JSON.parse would round to an integer,
- * such as 3.0000000000000001. A number read as a positive safe integer states exactly that
- * integer only when their significant digits agree. The text is known to be JSON before it is
- * split, so each token is one whole string or number.
+ * Parse a Mirror body, reading as 0.5 any number that JSON.parse would round to an integer,
+ * such as 3.0000000000000001. It stays a number, so it is neither an integer nor a missing
+ * member. A number read as a positive safe integer states exactly that integer only when their
+ * significant digits agree. The text is known to be JSON before it is split, so each token is
+ * one whole string or number.
  */
 function parseBody(text: string): unknown {
   const body: unknown = JSON.parse(text);
@@ -64,7 +65,7 @@ function parseBody(text: string): unknown {
     const value = Number(token);
     return Number.isSafeInteger(value) &&
       significant(token) !== significant(String(value))
-      ? "null"
+      ? "0.5"
       : token;
   });
   return exact === text ? body : JSON.parse(exact);
