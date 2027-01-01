@@ -1,4 +1,5 @@
-// A malformed sequence number in an execution Mirror reply is invalid: never a match, never a conflict.
+// A malformed sequence number or transaction row in an execution Mirror reply is invalid: never a match,
+// never a conflict.
 // Offline and synthetic. Case IDs such as F10 are those of the ETA-2A interface comparison.
 import { describe, expect, it } from "vitest";
 import { VERIFICATION_POLICY_SCHEMA_VERSION } from "../../src/policy/contractV1.js";
@@ -51,6 +52,22 @@ function target(
   };
 }
 
+/** A transaction row; a member set to undefined is absent from the reply. */
+function tx(over: Row = {}): Row {
+  return { transaction_id: TX, result: "SUCCESS", ...over };
+}
+
+function txTarget(
+  role?: ExecutionHederaTargetV1["role"],
+): ExecutionHederaTargetV1 {
+  return {
+    ...target(3, role),
+    transaction_id: TX,
+    topic_id: null,
+    sequence_number: null,
+  };
+}
+
 /** One raw reply for each target, in order. */
 async function resolve(
   replies: readonly string[],
@@ -69,9 +86,13 @@ async function resolve(
   );
 }
 
-/** Status, reason, then the topic and sequence facts: a value in quotes, or the reason it is unavailable. */
-async function observe(reply: string, sequence = 3): Promise<string> {
-  const out = await resolve([reply], [target(sequence)]);
+/** Status, reason, then each fact: a value in quotes, or the reason it is unavailable. */
+async function observe(
+  reply: string,
+  sequence = 3,
+  scope = target(sequence),
+): Promise<string> {
+  const out = await resolve([reply], [scope]);
   const facts = out.observation.facts.map((fact) =>
     fact.state === "available" ? JSON.stringify(fact.value) : fact.reason_code,
   );
@@ -235,7 +256,161 @@ describe("Execution Mirror sequence numbers are validated as written", () => {
   });
 });
 
-describe("Execution triangulation of malformed sequence numbers", () => {
+const failed = { result: "INVALID_SIGNATURE" };
+const list = { transaction_id: [TX] };
+const rounded = { transaction_id: raw("3.0000000000000001") };
+const other = { transaction_id: "0.0.78@1792033594.000000001" };
+
+describe("Execution Mirror transaction rows are validated before they are matched", () => {
+  const CONFIRMED = `resolved null | "${TX}"`;
+  const CONFLICT =
+    "conflict MIRROR_TRANSACTION_CONFLICT | MIRROR_TRANSACTION_CONFLICT";
+  const MALFORMED = `invalid ${REFUSED} | ${REFUSED}`;
+
+  /** Every case must read the same in both row orders. */
+  async function both(rows: readonly unknown[]): Promise<string> {
+    const read = (transactions: readonly unknown[]) =>
+      observe(body({ transactions }), 3, txTarget());
+    const forward = await read(rows);
+    expect(await read([...rows].reverse())).toBe(forward);
+    return forward;
+  }
+
+  it.each<[string, unknown[]]>([
+    ["alone", [tx()]],
+    [
+      "in the hyphenated form",
+      [tx({ transaction_id: "0.0.11-1792033594-000000001" })],
+    ],
+    [
+      "with unpadded nanoseconds",
+      [tx({ transaction_id: "0.0.11@1792033594.1" })],
+    ],
+    ["beside another transaction", [tx(), tx(other)]],
+    ["beside another failed transaction", [tx(), tx({ ...other, ...failed })]],
+    ["beside another transaction without a result", [tx(), other]],
+    ["beside a row with a null ID", [tx(), tx({ transaction_id: null })]],
+    ["beside a row without an ID", [tx(), tx({ transaction_id: undefined })]],
+    [
+      "beside a row with other text as its ID",
+      [tx(), tx({ transaction_id: "x" })],
+    ],
+    ["beside entries that are not rows", [null, tx(), "row"]],
+    ["as the last of 32 rows", [...Array(31).fill(tx(other)), tx()]],
+  ])("confirms a success %s", async (_id, rows) => {
+    expect(await both(rows)).toBe(CONFIRMED);
+  });
+
+  it.each<[string, unknown[]]>([
+    ["a failure", [tx(failed)]],
+    ["a failure beside another transaction", [tx(failed), tx(other)]],
+    ["a success and a failure", [tx(), tx(failed)]],
+    ["two successes", [tx(), tx()]],
+  ])("still calls well-formed rows a conflict: %s", async (_id, rows) => {
+    expect(await both(rows)).toBe(CONFLICT);
+  });
+
+  it.each<[string, unknown[]]>([
+    ["a success with a list ID", [tx(list)]],
+    ["a failure with a list ID", [tx({ ...list, ...failed })]],
+    [
+      "a success, then a failure with a list ID",
+      [tx(), tx({ ...list, ...failed })],
+    ],
+    ["a failure, then a success with a list ID", [tx(failed), tx(list)]],
+    [
+      "a success, then an object ID",
+      [tx(), tx({ transaction_id: { id: TX } })],
+    ],
+    ["a success, then a number ID", [tx(), tx({ transaction_id: 11 })]],
+    ["a success, then a true ID", [tx(), tx({ transaction_id: true })]],
+    ["another transaction, then a list ID", [tx(other), tx(list)]],
+    ["a list ID between two sound rows", [tx(), tx(list), tx(other)]],
+    ["no result", [tx({ result: undefined })]],
+    ["a null result", [tx({ result: null })]],
+    ["a list result", [tx({ result: ["SUCCESS"] })]],
+    ["a true result", [tx({ result: true })]],
+    ["an empty result", [tx({ result: "" })]],
+    ["a result with spaces", [tx({ result: " SUCCESS " })]],
+    [
+      "a success, then the same transaction without a result",
+      [tx(), { transaction_id: TX }],
+    ],
+    ["no rows", []],
+    ["only another transaction", [tx(other)]],
+    ["only a row without an ID", [tx({ transaction_id: null })]],
+    ["only other text as the ID", [tx({ transaction_id: "x" })]],
+    ["only entries that are not rows", [null, "row"]],
+    ["more than 32 rows", [...Array(32).fill(tx(other)), tx()]],
+  ])("refuses %s", async (_id, rows) => {
+    expect(await both(rows)).toBe(MALFORMED);
+  });
+
+  // JSON.parse rounds some of these to an integer; none may read as a missing ID.
+  it.each([
+    "3",
+    "0",
+    "-3",
+    "3.0",
+    "3e0",
+    "3.5",
+    "3.0000000000000001",
+    "-3.0000000000000001",
+    "2.99999999999999999999",
+    "0.30000000000000000001e1",
+    `${MAX}.1`,
+    "9007199254740993",
+    "1e-400",
+    "-1e-400",
+    "-0.0",
+    "1e400",
+  ])("refuses a number as an ID: %s", async (token) => {
+    const id = { transaction_id: raw(token) };
+    for (const rows of [
+      [tx(), tx({ ...id, ...failed })],
+      [tx(), tx(id)],
+      [tx(failed), tx(id)],
+      [tx(), tx(id), tx({ transaction_id: null })],
+      [tx(id)],
+    ])
+      expect(await both(rows)).toBe(MALFORMED);
+  });
+
+  it("judges only the ID and the result of a row", async () => {
+    const fee = { charged_tx_fee: raw("3.0000000000000001") };
+    for (const id of [null, undefined, other.transaction_id])
+      expect(
+        await both([tx(fee), tx({ ...fee, ...failed, transaction_id: id })]),
+      ).toBe(CONFIRMED);
+    expect(await both([tx(), raw("3.0000000000000001")])).toBe(CONFIRMED);
+    expect(await both([tx({ result: raw("3.0000000000000001") })])).toBe(
+      MALFORMED,
+    );
+  });
+
+  it("refuses a reply whose transactions are not a list", async () => {
+    for (const reply of [{}, { transactions: null }, { transactions: tx() }])
+      expect(await observe(body(reply), 3, txTarget())).toBe(MALFORMED);
+  });
+
+  it("ranks a conflict over a malformed reply, and that over a sound one", async () => {
+    const targets = [txTarget(), txTarget("result_evidence_anchor")];
+    const reply = (over: Row) => body({ transactions: [tx(over)] });
+    for (const [first, second, expected] of [
+      [failed, list, "conflict MIRROR_TRANSACTION_CONFLICT"],
+      [{}, list, `invalid ${REFUSED}`],
+    ] as const)
+      for (const replies of [
+        [reply(first), reply(second)],
+        [reply(second), reply(first)],
+      ]) {
+        const out = await resolve(replies, targets);
+        expect(`${out.status} ${out.reason_code}`).toBe(expected);
+      }
+  });
+});
+
+describe("Execution triangulation of malformed Mirror evidence", () => {
   const evidence = (sequence_number: number) => ({
     available: true,
     contract_version: "1.0.0",
@@ -258,7 +433,11 @@ describe("Execution triangulation of malformed sequence numbers", () => {
     },
   });
 
-  function setup(sequence_number: unknown, claimed: number) {
+  function setup(
+    sequence_number: unknown,
+    claimed: number,
+    transactions: readonly unknown[],
+  ) {
     const fetch_impl = (async (input: string | URL) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith(`/sage/jobs/${JOB}/standards`))
@@ -266,9 +445,7 @@ describe("Execution triangulation of malformed sequence numbers", () => {
           headers: { "Content-Type": "application/json" },
         });
       if (url.pathname.includes("/transactions/"))
-        return new Response(
-          body({ transactions: [{ transaction_id: TX, result: "SUCCESS" }] }),
-        );
+        return new Response(body({ transactions }));
       if (url.pathname.endsWith(`/topics/${TOPIC}/messages/${claimed}`))
         return new Response(body(message({ sequence_number })));
       throw new Error(`Unexpected read: ${url}`);
@@ -291,25 +468,34 @@ describe("Execution triangulation of malformed sequence numbers", () => {
     return { config, input };
   }
 
-  async function triangulate(sequence_number: unknown, claimed = 3) {
-    const { config, input } = setup(sequence_number, claimed);
+  async function triangulate(
+    sequence_number: unknown,
+    claimed = 3,
+    transactions: readonly unknown[] = [tx()],
+    member: "sequence_number" | "transaction_id" = "sequence_number",
+  ) {
+    const { config, input } = setup(sequence_number, claimed, transactions);
     const out = await triangulatePublicExecutionV1(config, input);
     const outcome = (id: string) => {
       const relationship = out.comparison?.relationships.find(
         (entry) => entry.id === id,
       );
       const fact = relationship?.fact_comparisons.find(
-        (entry) => entry.key === "acceptance_anchor.sequence_number",
+        (entry) => entry.key === `acceptance_anchor.${member}`,
       );
-      return `${relationship?.status}, sequence ${fact?.outcome}`;
+      return `${relationship?.status}, ${member.split("_")[0]} ${fact?.outcome}`;
     };
     // Both sides claim the same message here, so both compare alike with Mirror.
     expect(outcome("provided_hedera")).toBe(outcome("public_record_hedera"));
     return `${out.status} ${out.reason_code}: ${outcome("public_record_hedera")}`;
   }
 
-  async function decide(sequence_number: unknown, claimed = 3) {
-    const { config, input } = setup(sequence_number, claimed);
+  async function evaluate(
+    sequence_number: unknown,
+    claimed: number,
+    transactions: readonly unknown[],
+  ) {
+    const { config, input } = setup(sequence_number, claimed, transactions);
     const verified = verifyExecutionV1WithIntent(input);
     const out = await triangulateExecutionWithPolicyV1(config, input, {
       schema_version: VERIFICATION_POLICY_SCHEMA_VERSION,
@@ -326,8 +512,72 @@ describe("Execution triangulation of malformed sequence numbers", () => {
       out.policy.requirements.find((entry) => entry.key === key);
     const assurance = of("assurance.mirror_corroboration")?.outcome;
     const failed = of("verification.public_evidence")?.outcome === "fail";
-    return `corroboration ${assurance}, evidence ${failed ? "contradicted" : "not contradicted"}`;
+    return {
+      decision: out.policy.decision,
+      outcome: `corroboration ${assurance}, evidence ${failed ? "contradicted" : "not contradicted"}`,
+    };
   }
+
+  async function decide(sequence_number: unknown, claimed = 3) {
+    return (await evaluate(sequence_number, claimed, [tx()])).outcome;
+  }
+
+  // An execution report never emits the source checks that a consistent aggregate needs, so its
+  // sound evidence ends in review, not allow.
+  it.each<[string, unknown[], string, string, string]>([
+    [
+      "a success beside another transaction",
+      [tx(), tx(other)],
+      "resolved null: consistent, transaction pass",
+      "review",
+      "corroboration pass, evidence not contradicted",
+    ],
+    [
+      "a failure",
+      [tx(failed)],
+      "conflict MIRROR_TRANSACTION_CONFLICT: incomplete, transaction indeterminate",
+      "deny",
+      "corroboration unresolved, evidence contradicted",
+    ],
+    ...(
+      [
+        [
+          "a success, then a failure with a list ID",
+          [tx(), tx({ ...list, ...failed })],
+        ],
+        [
+          "a failure with a list ID, then a success",
+          [tx({ ...list, ...failed }), tx()],
+        ],
+        [
+          "a success, then a failure with a rounded number ID",
+          [tx(), tx({ ...rounded, ...failed })],
+        ],
+        [
+          "a failure with a rounded number ID, then a success",
+          [tx({ ...rounded, ...failed }), tx()],
+        ],
+        ["a success with a list ID", [tx(list)]],
+        ["a success without a result", [tx({ result: undefined })]],
+        ["no rows", []],
+      ] as [string, unknown[]][]
+    ).map(([id, rows]): [string, unknown[], string, string, string] => [
+      id,
+      rows,
+      `invalid ${REFUSED}: incomplete, transaction indeterminate`,
+      "review",
+      "corroboration unresolved, evidence not contradicted",
+    ]),
+  ])(
+    "carries transaction rows through to policy: %s",
+    async (_id, rows, triangulated, decision, outcome) => {
+      expect({
+        triangulated: await triangulate(3, 3, rows, "transaction_id"),
+        ...(await evaluate(3, 3, rows)),
+      }).toEqual({ triangulated, decision, outcome });
+    },
+    15_000,
+  );
 
   it.each<[string, unknown]>([
     ["number", 3],

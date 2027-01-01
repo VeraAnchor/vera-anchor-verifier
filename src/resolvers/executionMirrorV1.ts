@@ -19,6 +19,7 @@ const BASE64 =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const TIMESTAMP = /^\d{1,12}\.\d{1,9}$/;
 const SEQUENCE = /^[1-9]\d*$/;
+const RESULT = /^\w{1,64}$/;
 const JSON_TOKEN = /"(?:[^"\\]+|\\.)*"|-?\d[\d.eE+-]*/g;
 const MAX_BYTES = 256 * 1024;
 const MAX_TARGETS = 8;
@@ -50,10 +51,11 @@ function significant(text: string): string {
     .replace(/(?<!0)0+$/, "");
 }
 /**
- * Parse a Mirror body, reading as null any number that JSON.parse would round to an integer,
- * such as 3.0000000000000001. A number read as a positive safe integer states exactly that
- * integer only when their significant digits agree. The text is known to be JSON before it is
- * split, so each token is one whole string or number.
+ * Parse a Mirror body, reading as 0.5 any number that JSON.parse would round to an integer,
+ * such as 3.0000000000000001. It stays a number, so it is neither an integer nor a missing
+ * member. A number read as a positive safe integer states exactly that integer only when their
+ * significant digits agree. The text is known to be JSON before it is split, so each token is
+ * one whole string or number.
  */
 function parseBody(text: string): unknown {
   const body: unknown = JSON.parse(text);
@@ -63,7 +65,7 @@ function parseBody(text: string): unknown {
     const value = Number(token);
     return Number.isSafeInteger(value) &&
       significant(token) !== significant(String(value))
-      ? "null"
+      ? "0.5"
       : token;
   });
   return exact === text ? body : JSON.parse(exact);
@@ -254,24 +256,36 @@ export async function resolveExecutionHederaV1(
       const key = `${prefix}.transaction_id`;
       if (resolved.status === "found") {
         const rows = resolved.body!.transactions;
-        if (!Array.isArray(rows) || rows.length > 32) {
+        const candidates = (Array.isArray(rows) ? rows : [])
+          .map(record)
+          .filter((row): row is Json => row !== null);
+        const exact = candidates.filter(
+          (row) => transaction(row.transaction_id) === target.transaction_id,
+        );
+        // A row whose ID is not text may be this transaction, so it is never skipped. A reply
+        // that does not state a result for this transaction is malformed, not a conflict.
+        if (
+          !Array.isArray(rows) ||
+          rows.length > 32 ||
+          candidates.some(
+            (row) =>
+              row.transaction_id != null &&
+              typeof row.transaction_id !== "string",
+          ) ||
+          exact.length === 0 ||
+          exact.some(
+            (row) => typeof row.result !== "string" || !RESULT.test(row.result),
+          )
+        ) {
           facts.push(unavailable(key, "MIRROR_RESPONSE_INVALID"));
           if (status !== "conflict") status = "invalid";
           reason ??= "MIRROR_RESPONSE_INVALID";
+        } else if (exact.length !== 1 || exact[0]!.result !== "SUCCESS") {
+          facts.push(unavailable(key, "MIRROR_TRANSACTION_CONFLICT"));
+          status = "conflict";
+          reason = "MIRROR_TRANSACTION_CONFLICT";
         } else {
-          const candidates = rows
-            .map(record)
-            .filter((row): row is Json => row !== null);
-          const exact = candidates.filter(
-            (row) => transaction(row.transaction_id) === target.transaction_id,
-          );
-          if (exact.length !== 1 || exact[0]!.result !== "SUCCESS") {
-            facts.push(unavailable(key, "MIRROR_TRANSACTION_CONFLICT"));
-            status = "conflict";
-            reason = "MIRROR_TRANSACTION_CONFLICT";
-          } else {
-            facts.push(available(key, transaction(exact[0]!.transaction_id)!));
-          }
+          facts.push(available(key, transaction(exact[0]!.transaction_id)!));
         }
       } else {
         facts.push(
