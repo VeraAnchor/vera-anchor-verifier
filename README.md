@@ -1,5 +1,7 @@
 # Vera Anchor Verifier SDK
 
+[Read the Vera Anchor verification guide](https://veraanchor.com/verifier)
+
 `@veraanchor/verifier` is an open-source, read-only verifier for Vera Anchor evidence and supported HCS-backed execution references.
 
 The SDK is local-first. Offline workflows recompute commitments from caller-supplied evidence and source material without Vera Anchor credentials. Explicit public workflows can resolve Vera Anchor Explorer records and independently corroborate supported Hedera observations using caller-selected network configuration.
